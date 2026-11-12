@@ -100,3 +100,4 @@ nul
 *.pdsbak
 *.PWI
 Backup*/
+tests/hw_reports/
