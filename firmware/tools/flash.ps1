@@ -44,7 +44,18 @@ if ($Help) {
 # Paths
 $ScriptDir   = Split-Path -Parent $PSCommandPath
 $ProjectRoot = Split-Path -Parent $ScriptDir
-$BuildDir    = Join-Path $ProjectRoot "build"
+# All boards share firmware/build; refuse to flash a hex built for another board.
+$BuildDir = Join-Path $ProjectRoot "build"
+$BuildId  = "ma01_l432"
+$Marker   = Join-Path $BuildDir ".build_board"
+if (Test-Path $Marker) {
+    $builtBoard = (Get-Content -Path $Marker -Raw).Trim()
+    if ($builtBoard -ne $BuildId) {
+        Write-Err "Build directory contains '$builtBoard' firmware, not '$BuildId'."
+        Write-Err "Run: .\tools\build.ps1"
+        exit 1
+    }
+}
 
 if ($HexFile -eq "") {
     $HexFile = Join-Path $BuildDir "single_channel_sensor.hex"
