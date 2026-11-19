@@ -32,7 +32,7 @@ typedef struct {
 typedef enum {
     TX_MSG_RESPONSE,   /**< Command response (T_CMD → T_TX) */
     TX_MSG_DATA,       /**< Processed sensor data (T_PROC → T_TX) */
-    TX_MSG_LOG         /**< Log message (any task → T_TX), not used in P4 */
+    TX_MSG_LOG         /**< Low priority log message (T_LOG → T_TX) */
 } TxMsgType_t;
 
 /**

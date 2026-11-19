@@ -8,6 +8,10 @@
 #include "plat.h"
 #include "board_pins.h"
 #include <string.h>
+#ifdef USE_FREERTOS
+#include "FreeRTOS.h"
+#include "task.h"
+#endif
 
 #define WORD_BYTES   (FLASH_NB_32BITWORD_IN_FLASHWORD * 4U)   /* 32 */
 #define TIMEOUT_MS   5000U
@@ -32,8 +36,14 @@ uint8_t plat_cfgstore_write(const void *data, uint32_t len, void (*feed)(void))
     __HAL_FLASH_CLEAR_FLAG_BANK2(FLASH_FLAG_ALL_ERRORS_BANK2);
 
     FLASH_Erase_Sector(BOARD_CFG_SECTOR, BOARD_CFG_BANK, FLASH_VOLTAGE_RANGE_3);
+    uint32_t erase_start=plat_tick_ms();
     while (__HAL_FLASH_GET_FLAG_BANK2(FLASH_FLAG_QW_BANK2)) {
         if (feed) feed();
+        if((uint32_t)(plat_tick_ms()-erase_start)>=TIMEOUT_MS) goto out;
+#ifdef USE_FREERTOS
+        /* Let low priority logging and other heartbeats run during bank-2 erase. */
+        if(xTaskGetSchedulerState()==taskSCHEDULER_RUNNING) vTaskDelay(pdMS_TO_TICKS(1));
+#endif
     }
     if (FLASH_WaitForLastOperation(TIMEOUT_MS, BOARD_CFG_BANK) != HAL_OK) {
         FLASH->CR2 &= ~(FLASH_CR_SER | FLASH_CR_SNB);

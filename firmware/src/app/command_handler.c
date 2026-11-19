@@ -14,6 +14,9 @@
 #include "drivers/bsp/log_manager.h"
 #include "plat.h"
 #include "board.h"
+#ifdef USE_FREERTOS
+#include "app/rtos_services.h"
+#endif
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -481,6 +484,16 @@ static void Handle_Status(const char *cmd)
     uint32_t samples,output;
     rtos_get_drop_counts(&samples,&output);
     SendResponsef("STATUS sample_drops=%lu output_drops=%lu\r\n",(unsigned long)samples,(unsigned long)output);
+    RtosServiceStatus service;
+    rtos_get_service_status(&service);
+    SendResponsef("SUP heartbeat=%02lX faults=%02lX feeds=%lu reset=%08lX iwdg=%u stack=%lu\r\n",
+        (unsigned long)service.heartbeats,(unsigned long)service.watchdog_faults,
+        (unsigned long)service.watchdog_feeds,(unsigned long)plat_reset_flags(),
+        (unsigned)plat_reset_was_watchdog(),(unsigned long)service.sup_stack_free);
+    SendResponsef("LOG queued=%lu drops=%lu high_water=%lu stack=%lu heap_min=%lu\r\n",
+        (unsigned long)service.log_queued,(unsigned long)service.log_drops,
+        (unsigned long)service.log_high_water,(unsigned long)service.log_stack_free,
+        (unsigned long)service.heap_min_free);
 #endif
 }
 static void Handle_Nodes(const char *cmd)

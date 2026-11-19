@@ -21,6 +21,12 @@ void Log_SetLevel(LogLevel_t level);
 LogLevel_t Log_GetLevel(void);
 void Log_Print(LogLevel_t level, const char *tag, const char *fmt, ...);
 
+#define LOG_LINE_MAX 160U
+/* Install before scheduling starts. NULL restores boot/bare-metal UART output.
+ * The sink must copy the complete line before returning; task context only. */
+typedef void (*LogSink_t)(const char *line);
+void Log_SetSink(LogSink_t sink);
+
 /* Convenience macros */
 #define LOG_E(tag, fmt, ...) Log_Print(LOG_ERROR, tag, fmt, ##__VA_ARGS__)
 #define LOG_W(tag, fmt, ...) Log_Print(LOG_WARN,  tag, fmt, ##__VA_ARGS__)

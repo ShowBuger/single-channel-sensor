@@ -3,7 +3,7 @@
 
 /*-----------------------------------------------------------
  * FreeRTOS kernel configuration for STM32H743 (Cortex-M7)
- * - 480 MHz, dual-precision FPU with lazy stacking
+ * - 400 MHz, dual-precision FPU with lazy stacking
  * - HAL timebase moved to TIM6, SysTick owned by FreeRTOS
  * - Preemptive scheduler, tick rate 1 kHz
  *-----------------------------------------------------------*/
@@ -18,7 +18,7 @@
 #define configUSE_TIME_SLICING                   1
 #define configUSE_PORT_OPTIMISED_TASK_SELECTION  0
 #define configUSE_TICKLESS_IDLE                  0
-#define configCPU_CLOCK_HZ                       480000000UL
+#define configCPU_CLOCK_HZ                       400000000UL
 #define configTICK_RATE_HZ                       1000  /* 1 ms tick, aligned with HAL */
 #define configMAX_PRIORITIES                     8
 #define configMINIMAL_STACK_SIZE                 128   /* words (512 bytes) */
@@ -27,7 +27,7 @@
 #define configIDLE_SHOULD_YIELD                  1
 
 /* Memory allocation */
-#define configTOTAL_HEAP_SIZE                    (24 * 1024)  /* Algorithm + calibration call stacks and TX queues */
+#define configTOTAL_HEAP_SIZE                    (32 * 1024)  /* Six tasks, calibration stacks, TX/log queues */
 #define configSUPPORT_STATIC_ALLOCATION          0
 #define configSUPPORT_DYNAMIC_ALLOCATION         1
 

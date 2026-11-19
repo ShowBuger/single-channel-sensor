@@ -17,13 +17,25 @@
 #include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
+#ifdef USE_FREERTOS
+#include "FreeRTOS.h"
+#include "task.h"
+#include "app/rtos_services.h"
+#endif
 
 /* -----------------------------------------------------------------------
  * Watchdog — the application-facing name stays IWDG_Feed (used across modules
- * and hooked by the emulator tests); the hardware lives in the port layer.
+ * and hooked by the emulator tests). After RTOS startup this reports progress;
+ * only T_SUP may refresh the hardware watchdog. Boot/bare-metal feed directly.
  * ----------------------------------------------------------------------- */
 void IWDG_Feed(void)
 {
+#ifdef USE_FREERTOS
+    if(xTaskGetSchedulerState()!=taskSCHEDULER_NOT_STARTED) {
+        rtos_heartbeat_current();
+        return;
+    }
+#endif
     plat_wdt_feed();
 }
 
