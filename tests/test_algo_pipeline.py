@@ -83,7 +83,7 @@ class AlgorithmTests(unittest.TestCase):
     def test_trace_records_real_stage_values_and_bypass(self):
         p=Pipeline(flags=8)
         _,a,_=p.step((10,20,30),(1,2,3),trace=True)
-        self.assertEqual(a,(9,22,33))
+        self.assertEqual(a,(9,18,27) if V2_ONLY else (9,22,33))
         data=bytes(p.f.u.mem_read(TRACE,256))
         self.assertEqual(struct.unpack_from('<3f',data,0),(10,20,30))
         self.assertEqual(struct.unpack_from('<3f',data,4*12),a)
@@ -105,7 +105,7 @@ class AlgorithmTests(unittest.TestCase):
         p.param('kx',2)
         valid,a,r=p.step((20,30,40),(3,4,5))
         self.assertEqual(valid,1)
-        self.assertEqual(a,(14,34,45))
+        self.assertEqual(a,(14,26,35) if V2_ONLY else (14,34,45))
         self.assertEqual(r,(3,4,5))
 
     def test_time_alignment_uses_microseconds_and_reference_delta(self):
@@ -223,6 +223,31 @@ class AlgorithmTests(unittest.TestCase):
 
 
 class FirmwareIntegrationTests(unittest.TestCase):
+    @unittest.skipUnless(V2_ONLY,'MA03 coordinate policy')
+    def test_ma03_rotation_aligns_common_field_before_subtraction(self):
+        f=fw.Firmware()
+        f.call('Config_SetDefaults',f.sym['g_config'])
+        self.assertIn('SET algo.flag=0x09',f.command('ML SET algo.flag 0x09'))
+        self.assertIn('TRACE 1',f.command('ML TRACE 1'))
+        cc=f.sym['sensor_calibration']
+        # Nonzero raw offsets verify that the reference bias rotates as well.
+        f.u.mem_write(cc,struct.pack('<4f4f',10,20,30,25,100,200,300,25))
+        f.u.mem_write(cc+64,b'\x01')
+        f.u.mem_write(f.sym['sensor_data'],struct.pack('<4f4fB3x',
+                      13,24,35,25,97,204,295,25,1))
+        f.call('data_process')
+        result=f.floats(f.sym['processed_sensor_data'],3)
+        self.assertEqual(result,(0,0,0))
+        self.assertEqual(f.call('Sensor_TakeTrace',TRACE),1)
+        data=bytes(f.u.mem_read(TRACE,256))
+        self.assertEqual(struct.unpack_from('<3f',data,120+12),(-97,204,-295))
+        self.assertEqual(struct.unpack_from('<3f',data,120+24),(3,4,5))
+        for axis in ('kx','ky','kz'):
+            self.assertIn('Error:',f.command('ML SET algo.'+axis+' -1'))
+            self.assertIn('SET algo.'+axis+'=0.5',f.command('ML SET algo.'+axis+' 0.5'))
+        self.assertEqual(f.parse({'product':'MA03','algo':{'ky':-1}}),0)
+        self.assertNotEqual(f.call('Config_Validate',f.sym['g_config']),0)
+
     @unittest.skipUnless(V2_ONLY,'MA03 build policy')
     def test_ma03_rejects_legacy_commands_and_config_import_without_mutating_state(self):
         f=self.f
@@ -241,6 +266,7 @@ class FirmwareIntegrationTests(unittest.TestCase):
         record=bytearray(f.u.mem_read(f.sym['g_config'],96))
         record[52]=0
         struct.pack_into('<f',record,80,1.75)  # Kx
+        struct.pack_into('<2f',record,84,-2.5,-0.75)
         record[2]=0x3B
         struct.pack_into('<I',record,92,sum(record[:92]))
         flash=0x081E0000
@@ -253,6 +279,7 @@ class FirmwareIntegrationTests(unittest.TestCase):
         self.assertEqual(loaded[52],1)
         self.assertEqual(loaded[2],0x3B)
         self.assertEqual(struct.unpack_from('<f',loaded,80)[0],1.75)
+        self.assertEqual(struct.unpack_from('<2f',loaded,84),(2.5,0.75))
         self.assertEqual(bytes(f.u.mem_read(flash,100)),payload)
         self.assertEqual(f.call('Config_Validate',f.sym['g_config']),0)
 
@@ -369,7 +396,8 @@ class FirmwareIntegrationTests(unittest.TestCase):
         self.assertIn('calibrated=1',status)
         self.assertIn('CALIB version=1 samples=300 attempts=300' if V2_ONLY else 'CALIB version=1 samples=100 attempts=100',status)
         self.assertIn('temp_valid=0',status)
-        self.assertEqual(f.floats(f.sym['sensor_calibration'],3),(110,-220,330))
+        for got, raw in zip(f.floats(f.sym['sensor_calibration'],3),(100,-200,300)):
+            self.assertAlmostEqual(got,raw*6.1,places=3)
         record=bytes(f.u.mem_read(f.sym['sensor_calibration'],68))
         meta=bytes(f.u.mem_read(f.sym['sensor_calibration_metadata'],32))
         checksum=2166136261
@@ -402,7 +430,9 @@ class FirmwareIntegrationTests(unittest.TestCase):
         f.call('data_process')
         f.call('format_processed_sensor_data',0,BASE,384)
         line=f.string(BASE)
-        self.assertIn('valid=1',line);self.assertIn('rx=4',line);self.assertIn('rrz=-6',line)
+        self.assertIn('valid=1',line)
+        self.assertIn('rx=-4' if V2_ONLY else 'rx=4',line)
+        self.assertIn('rrz=6' if V2_ONLY else 'rrz=-6',line)
         self.assertNotIn(' T=',line)  # AK09974C has no measured temperature
         f.u.mem_write(addr+32,b'\x00');f.call('data_process')
         f.call('format_processed_sensor_data',0,BASE,384)

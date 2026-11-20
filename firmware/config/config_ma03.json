@@ -9,7 +9,7 @@
     "resy": 0,
     "resz": 0,
     "tcmp": 0,
-    "range": 0,
+    "range": 1,
     "opmode": 1,
     "magch": 7,
     "version": 0,
@@ -17,6 +17,9 @@
   },
   "algo": {
     "profile": 1,
+    "kx": 1,
+    "ky": 1,
+    "kz": 1,
     "flag": "0x00",
     "xmap": 1,
     "ymap": 1,

@@ -3,6 +3,7 @@
 #include "../drivers/sensors/sensor_hal.h"
 #include "../drivers/bsp/log_manager.h"
 #include <string.h>
+#include <math.h>
 #include "config_parser.h"
 
 
@@ -169,6 +170,15 @@ uint8_t Config_Load(Config_TypeDef *cfg)
         cfg->checksum = calculate_checksum(cfg);
         LOG_W("CFG", "Migrated legacy TMAG product MA01 to MA02");
     }
+#ifdef ALGO_V2_ONLY
+    /* MA03 now expresses axis signs exclusively in the board rotation matrix.
+     * Normalize old signed gains in RAM after checksum verification; retain
+     * magnitudes and all other settings, without an implicit Flash write. */
+    if(cfg->sensor_type==SENSOR_TYPE_AK09974C) {
+        for(unsigned i=0;i<3;i++) cfg->algo.gain[i]=fabsf(cfg->algo.gain[i]);
+        cfg->checksum=calculate_checksum(cfg);
+    }
+#endif
     if (Config_Validate(cfg)) {
         Config_SetDefaults(cfg);
         LOG_W("CFG", "Config fields invalid, using defaults");

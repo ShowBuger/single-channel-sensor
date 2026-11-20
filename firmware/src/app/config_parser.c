@@ -281,6 +281,10 @@ uint8_t Config_Validate(const Config_TypeDef *cfg)
     if(!isfinite(a->spike_k) || a->spike_k<=0 || a->spike_k>100 ||
        !isfinite(a->stab_k) || a->stab_k<0 || a->stab_k>100) return 51;
     for(unsigned i=0;i<3;i++) if(!isfinite(a->gain[i]) || fabsf(a->gain[i])>100) return 51;
+#ifdef ALGO_V2_ONLY
+    if(type==SENSOR_TYPE_AK09974C)
+        for(unsigned i=0;i<3;i++) if(a->gain[i]<0) return 51;
+#endif
     if(cfg->dead_value<0 || cfg->spike_multiplier<0 || cfg->stability_threshold<0) return 51;
 
     return 0;  /* 验证通过 */

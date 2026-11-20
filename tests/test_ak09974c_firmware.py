@@ -262,7 +262,7 @@ class AK09974CTests(unittest.TestCase):
         self.assertEqual(cfg[40:45], b'MA03\0')
         self.assertEqual(cfg[1], 2)                    # sensor_type AK09974C
         self.assertEqual((cfg[3], cfg[4]), (0, 1))     # gain unused, drive=low noise
-        self.assertEqual((cfg[10], cfg[11]), (0, 1))   # normal range, continuous
+        self.assertEqual((cfg[10], cfg[11]), (1, 1))   # wide range, continuous
         self.assertEqual(cfg[48], 10)                  # mcyc in former pad byte
         self.assertEqual(self.f.call('Config_Validate', self.f.sym['g_config']), 0)
 
@@ -294,11 +294,12 @@ class AK09974CTests(unittest.TestCase):
             self.assertEqual(dev.writes[0], (0x20, [0x01]))   # VIO first
             self.assertEqual(dev.writes[1], (0x30, [0x01]))   # soft reset
             self.assertEqual(dev.writes[-1], (0x3C, [0x01]))  # RUN last, alone
-            self.assertEqual((dev.mset & 0x07, dev.mcyc, dev.run), (0x01, 10, 1))
+            self.assertEqual((dev.mset & 0x07, dev.mcyc, dev.run), (0x05, 10, 1))
         self.assertEqual(self.f.u.mem_read(self.f.sym['actual_sensors'] + 1, 1)[0], 0x21)
         self.assertEqual(self.f.u.mem_read(self.f.sym['reference_sensors'] + 1, 1)[0], 0x22)
 
     def test_sample_conversion_normal_and_wide(self):
+        self.assertEqual(self.f.parse({'product': 'MA03', 'sensor': {'range': 0}}), 0)
         self.scan()
         ax, ay, az, _, rx, ry, rz, _ = self.sample()
         for got, raw in zip((ax, ay, az, rx, ry, rz), (1000, -2000, 300, 10, 20, -30)):

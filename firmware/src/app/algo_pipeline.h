@@ -39,13 +39,15 @@ typedef struct {
 } AlgoConfig_t;
 #ifdef ALGO_V2_ONLY
 #define ALGO_DEFAULT_PROFILE ALGO_PROFILE_V2
+#define ALGO_DEFAULT_GAINS {1.0f,1.0f,1.0f}
 #else
 #define ALGO_DEFAULT_PROFILE ALGO_PROFILE_LEGACY
+#define ALGO_DEFAULT_GAINS {1.0f,-1.0f,-1.0f}
 #endif
 #define ALGO_CONFIG_DEFAULTS { .profile=ALGO_DEFAULT_PROFILE, .window_ms=500, \
     .stable_ms=1000, .tau_ms=950, .tau_lp_ms=220, .calib_ms=1000, \
     .spike_med_ms=50, .spike_mad_ms=500, .spike_confirm_ms=30, \
-    .spike_hold_ms=300, .spike_k=5.0f, .stab_k=3.0f, .gain={1.0f,-1.0f,-1.0f} }
+    .spike_hold_ms=300, .spike_k=5.0f, .stab_k=3.0f, .gain=ALGO_DEFAULT_GAINS }
 
 typedef struct {
     /* First three fields retain the old runtime parameter ABI for replay. */
