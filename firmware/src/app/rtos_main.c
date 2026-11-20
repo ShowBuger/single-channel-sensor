@@ -229,27 +229,47 @@ static void task_transmit(void *param)
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
+/* 创建任务间通信对象、注册运行期回调，最后启动调度器；正常运行不会返回。 */
 void rtos_main(void)
 {
+    /* 队列按值复制消息：第一个参数是可容纳的消息条数，第二个是每条的字节数。 */
+    /* 采集 → 处理：缓存最多 4 组传感器样本及时间信息。 */
     s_sample_queue=xQueueCreate(4,sizeof(SamplePacket_t));
+    /* 命令回复、测量结果和日志 → T_TX：统一发送，避免串口消息交叉。 */
     s_tx_queue=xQueueCreate(8,sizeof(TxMessage_t));
+    /* 处理 → 发送：仅保留最新一帧算法节点数据，生产方使用覆盖写入。 */
     s_trace_queue=xQueueCreate(1,sizeof(AlgoTrace_t));
+    /* 日志生产方 → T_LOG：有界缓冲，满时丢弃并计数，调用方不等待。 */
     s_log_queue=xQueueCreate(LOG_QUEUE_DEPTH,sizeof(LogMessage));
+    /* 各工作任务各占一个心跳位，供 T_SUP 定期检查并决定是否喂狗。 */
     s_heartbeats=xEventGroupCreate();
+    /* 串行访问传感器总线、配置及算法状态，互斥锁支持优先级继承。 */
     s_sensor_lock=xSemaphoreCreateMutex();
+    /* 动态创建失败（例如堆不足）时复位，避免带着无效句柄继续启动。 */
     if(!s_sample_queue || !s_tx_queue || !s_trace_queue || !s_sensor_lock ||
        !s_log_queue || !s_heartbeats) plat_sys_reset();
+
+    /* xTaskCreate 参数：入口、名称、栈深度、入口参数、优先级、输出任务句柄。
+     * 栈深度单位为 StackType_t，本平台每单位 4 字节：768=3 KiB，
+     * 512=2 KiB，384=1.5 KiB。数字越大优先级越高；NULL 表示无入口参数。
+     * T_ACQ 采集(5)，T_PROC 算法处理(4)，T_CMD 命令处理(3)，
+     * T_TX 串口发送(4)，T_LOG 日志转发(1)，T_SUP 心跳监督(6)。
+     * 此时调度器尚未启动；任一任务创建失败即复位。 */
     if(xTaskCreate(task_acquisition,"T_ACQ",768,NULL,5,&s_acq_task)!=pdPASS ||
        xTaskCreate(task_processing,"T_PROC",768,NULL,4,&s_proc_task)!=pdPASS ||
        xTaskCreate(task_command,"T_CMD",768,NULL,3,&s_cmd_task)!=pdPASS ||
        xTaskCreate(task_transmit,"T_TX",768,NULL,4,&s_tx_task)!=pdPASS ||
        xTaskCreate(task_log,"T_LOG",512,NULL,1,&s_log_task)!=pdPASS ||
        xTaskCreate(task_supervisor,"T_SUP",384,NULL,6,&s_sup_task)!=pdPASS) plat_sys_reset();
+    /* 注册标定执行回调：运行期命令请求交由采集任务执行，避免争用传感器。 */
     Sensor_SetCalibrationExecutor(calibration_executor);
+    /* 将后续日志从同步串口输出切换为非阻塞入队，由 T_LOG/T_TX 转发。 */
     Log_SetSink(log_enqueue);
-    IWDG_Feed(); /* Give the first supervision window a full watchdog interval. */
-    vTaskStartScheduler();
-    plat_sys_reset();
+    /* 调度前直接喂一次硬件看门狗，给首个 500 ms 监督窗口留出时间；
+     * 调度启动后 IWDG_Feed 仅上报当前任务心跳，硬件喂狗由 T_SUP 负责。 */
+    IWDG_Feed();
+    vTaskStartScheduler(); /* 开始按优先级调度任务，正常情况下不会返回。 */
+    plat_sys_reset();      /* 调度器启动失败（如无法分配内核任务内存）时复位。 */
 }
 void rtos_get_task_stack_watermarks(uint32_t *a,uint32_t *p,uint32_t *c,uint32_t *t)
 {

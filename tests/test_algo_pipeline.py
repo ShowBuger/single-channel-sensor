@@ -221,6 +221,41 @@ class AlgorithmTests(unittest.TestCase):
         self.assertLess(abs(values[0]-values[1]),.003)
         self.assertLess(max(values),.04)
 
+    def test_stationary_noise_above_absolute_tolerance_reaches_exact_zero(self):
+        p=Pipeline(flags=32)
+        for i in range(700):
+            _,a,_=p.step((1+.2*math.sin(i),-.8+.1*math.cos(i),.5))
+        self.assertEqual(a,(0,0,0))
+        # Large real signals must immediately release the zeroed axis.
+        self.assertEqual(p.step((10,0,0))[1],(10,0,0))
+
+    def test_stationary_axes_zero_independently_of_loaded_axis(self):
+        p=Pipeline(flags=32)
+        for i in range(700):
+            _,a,_=p.step((20+math.sin(i),1,.5))
+        self.assertEqual(a[1:],(0,0))
+        self.assertGreater(a[0],18)
+
+    def test_stationary_zero_hysteresis_does_not_restart_on_small_excursion(self):
+        p=Pipeline(flags=32)
+        for i in range(700):
+            # sigma=1: enter at 3; after dwell, 3.5 remains in the exit band.
+            _,a,_=p.step((3.5 if i>150 and i%20==0 else 1,0,0))
+        self.assertEqual(a,(0,0,0))
+
+    def test_zero_noise_calibration_uses_absolute_tolerance(self):
+        p=Pipeline(flags=32)
+        p.f.u.mem_write(CC+32,bytes(32))
+        for _ in range(700): _,a,_=p.step((.05,0,0))
+        self.assertEqual(a,(0,0,0))
+
+    def test_invalid_sample_requires_new_zero_dwell(self):
+        p=Pipeline(flags=32)
+        for _ in range(700): p.step((1,0,0))
+        self.assertEqual(p.step((1,0,0))[1],(0,0,0))
+        p.step(valid=0)
+        self.assertEqual(p.step((1,0,0))[1],(1,0,0))
+
 
 class FirmwareIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(V2_ONLY,'MA03 coordinate policy')

@@ -98,6 +98,7 @@ typedef struct {
     AlgoSpikeState_t spike[2][3];
     float previous_ref[3], lp[3], reference_lp[3];
     float stable_elapsed_ms, factor;
+    float zero_elapsed_ms[3], zero_factor[3];
     uint32_t last_actual_us, last_reference_us;
     uint8_t clock_initialized, ref_initialized, lp_initialized, reference_lp_initialized, db_active[3];
     AlgoCounters_t counters;

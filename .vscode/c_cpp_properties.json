@@ -1,27 +1,35 @@
 {
     "configurations": [
         {
-            "name": "STM32",
+            "name": "MA03 STM32H743",
             "includePath": [
                 "${workspaceFolder}/firmware/src",
+                "${workspaceFolder}/firmware/src/platform",
+                "${workspaceFolder}/firmware/src/board/ma03_h743",
+                "${workspaceFolder}/firmware/src/port/stm32h7",
                 "${workspaceFolder}/firmware/src/app",
                 "${workspaceFolder}/firmware/src/drivers/bsp",
                 "${workspaceFolder}/firmware/src/drivers/sensors",
                 "${workspaceFolder}/firmware/libs/CMSIS/Core/Include",
-                "${workspaceFolder}/firmware/libs/CMSIS/Device/ST/STM32F1xx/Include",
-                "${workspaceFolder}/firmware/libs/STM32F1xx_HAL_Driver/Inc"
+                "${workspaceFolder}/firmware/libs/CMSIS/Device/ST/STM32H7xx/Include",
+                "${workspaceFolder}/firmware/libs/STM32H7xx_HAL_Driver/Inc",
+                "${workspaceFolder}/firmware/libs/FreeRTOS-Kernel/include",
+                "${workspaceFolder}/firmware/libs/FreeRTOS-Kernel/portable/GCC/ARM_CM7/r0p1"
             ],
             "defines": [
                 "USE_HAL_DRIVER",
-                "STM32F103xB",
+                "STM32H743xx",
+                "USE_PWR_LDO_SUPPLY",
+                "USE_FREERTOS",
+                "ALGO_V2_ONLY=1",
+                "SENSOR_DRV_AK09974C=1",
                 "DEBUG"
             ],
             "compilerPath": "arm-none-eabi-gcc",
             "cStandard": "c11",
             "cppStandard": "c++17",
             "intelliSenseMode": "gcc-arm",
-            "compileCommands": "${workspaceFolder}/firmware/build/compile_commands.json",
-            "configurationProvider": "ms-vscode.cmake-tools"
+            "compileCommands": "${workspaceFolder}/firmware/build/compile_commands.json"
         }
     ],
     "version": 4

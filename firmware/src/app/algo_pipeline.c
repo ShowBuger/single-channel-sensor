@@ -41,7 +41,11 @@ void Algo_DefaultParams(AlgoParams_t *p)
     p->dead_value=8.5f; p->spike_multiplier=20.0f; p->stability_threshold=0.1f;
     p->config=(AlgoConfig_t)ALGO_CONFIG_DEFAULTS;
 }
-void Algo_Reset(AlgoState_t *s) { memset(s,0,sizeof(*s)); s->factor=1.0f; }
+void Algo_Reset(AlgoState_t *s)
+{
+    memset(s,0,sizeof(*s)); s->factor=1.0f;
+    for(unsigned j=0;j<3;j++) s->zero_factor[j]=1.0f;
+}
 
 #ifndef ALGO_V2_ONLY
 static void legacy_history(Work *w)
@@ -256,18 +260,26 @@ static void mapping(Work *w) { for(unsigned j=0;j<3;j++) w->a[j]*=w->cc->mapping
 static void stability(Work *w)
 {
     AlgoState_t *s=w->st;
-    bool stable=true;
     for(unsigned j=0;j<3;j++) {
         float scale=(w->enable&ALGO_MAPPING) && !(w->bypass&(1U<<8)) ? fabsf(w->cc->mapping[j]) : 1.0f;
-        if(!(fabsf(w->a[j])<w->p->config.stab_k*w->sigma[j]*scale &&
-             fabsf(w->a[j])<w->p->stability_threshold)) stable=false;
-    }
-    if(!stable) { s->stable_elapsed_ms=0; s->factor=1.0f; return; }
-    s->stable_elapsed_ms+=w->dt_ms;
-    if(s->stable_elapsed_ms>=w->p->config.stable_ms) {
-        s->factor*=expf(-w->dt_ms/w->p->config.tau_ms);
-        if(s->factor<0.01f) s->factor=0.0f;
-        for(unsigned j=0;j<3;j++) w->a[j]*=s->factor;
+        /* Absolute tolerance is a floor, not a second (sub-LSB) veto.
+         * Once quiet, allow some noise excursion without restarting decay.
+         * Judge the unsuppressed input so a real load still releases zero. */
+        float threshold=fmaxf(w->p->stability_threshold,w->p->config.stab_k*w->sigma[j]*scale);
+        bool settled=s->zero_elapsed_ms[j]>=w->p->config.stable_ms;
+        float limit=settled ? 1.5f*threshold : threshold;
+        if(fabsf(w->a[j])>limit) {
+            s->zero_elapsed_ms[j]=0;
+            s->zero_factor[j]=1.0f;
+            continue;
+        }
+        s->zero_elapsed_ms[j]=fminf(s->zero_elapsed_ms[j]+w->dt_ms,
+                                   w->p->config.stable_ms);
+        if(s->zero_elapsed_ms[j]>=w->p->config.stable_ms) {
+            s->zero_factor[j]*=expf(-w->dt_ms/w->p->config.tau_ms);
+            if(s->zero_factor[j]<0.01f) s->zero_factor[j]=0.0f;
+            w->a[j]*=s->zero_factor[j];
+        }
     }
 }
 #ifndef ALGO_V2_ONLY
@@ -319,6 +331,7 @@ bool Algo_ProcessTrace(const AlgoPair_t *in,const AlgoTiming_t *t,const AlgoChan
         if(!out->error) out->error=5;
         if(trace) trace->error=out->error;
         s->stable_elapsed_ms=0;
+        for(unsigned j=0;j<3;j++) { s->zero_elapsed_ms[j]=0; s->zero_factor[j]=1.0f; }
 #ifndef ALGO_V2_ONLY
         memset(s->legacy_stable_ms,0,sizeof(s->legacy_stable_ms));
 #endif
