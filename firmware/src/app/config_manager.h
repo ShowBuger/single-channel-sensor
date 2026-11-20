@@ -105,7 +105,7 @@ _Static_assert(offsetof(Config_TypeDef, checksum) + 4 == sizeof(Config_TypeDef),
 
 /* Default values - 通用 */
 #define CONFIG_DEFAULT_SENSOR_TYPE      BOARD_SENSOR_TYPE
-#define CONFIG_DEFAULT_FLAG_RES         0x00U
+#define CONFIG_DEFAULT_FLAG_RES         0x00U  /* 默认关闭算法可选开关，含静止归零（bit5，0x20）。 */
 #define CONFIG_DEFAULT_LOG_LEVEL        4U     /* Debug 级别 */
 #define CONFIG_DEFAULT_X_MAP            1.0f
 #define CONFIG_DEFAULT_Y_MAP            1.0f

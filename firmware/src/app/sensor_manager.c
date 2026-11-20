@@ -272,10 +272,10 @@ static uint8_t wait_for_sensor_pair(void)
 
 /**
  * 函数: get_sensor_data
- * 功能: 获取所有运行中传感器的转换后物理量数据(单次测量模式)
+ * 功能: 获取实际/参考传感器对的物理量数据
  * 参数: 无
  * 返回: 0-成功, 1-失败
- * 说明: 启动单次测量->等待测量完成->读取数据,并转换为物理量(温度°C,磁场μT)
+ * 说明: 单次模式触发后等待；MA03 连续模式直接查询新数据，再读取完整传感器对。
  */
 uint8_t get_sensor_data()
 {
@@ -305,29 +305,36 @@ uint8_t get_sensor_data()
     /*启动实际传感器单次测量*/
     sensor_timing.triggered=!drv()->host_triggered ||
         (drv()->host_triggered(&actual_sensors[i]) && drv()->host_triggered(&reference_sensors[i]));
-    sensor_timing.actual_us=plat_time_us();
-    status = drv()->trigger(&actual_sensors[i], 0);
-    if(status != 0)
-    {
-        LOG_D("SCAN", "[get] actual startMeasurement FAIL status=0x%02X", status);
-        sensor_data[i].valid = 0;
-        return 1;
-    }
-    LOG_D("SCAN", "[get] actual trigger OK");
+    /* AK09974C 连续转换独立于主机读取运行，无需每轮调用无效的触发操作，
+     * 也无需等待单次转换的固定延时。
+     * 仍须确认两颗传感器的 DRDY 均已置位，才读取任一传感器的样本。 */
+    uint8_t continuous_pair=drv()->type==SENSOR_TYPE_AK09974C && drv()->host_triggered &&
+        !drv()->host_triggered(&actual_sensors[i]) && !drv()->host_triggered(&reference_sensors[i]);
+    if(!continuous_pair) {
+        sensor_timing.actual_us=plat_time_us();
+        status = drv()->trigger(&actual_sensors[i], 0);
+        if(status != 0)
+        {
+            LOG_D("SCAN", "[get] actual startMeasurement FAIL status=0x%02X", status);
+            sensor_data[i].valid = 0;
+            return 1;
+        }
+        LOG_D("SCAN", "[get] actual trigger OK");
 
-    /*启动参考传感器单次测量*/
-    sensor_timing.reference_us=plat_time_us();
-    status = drv()->trigger(&reference_sensors[i], 0);
-    if(status != 0)
-    {
-        LOG_D("SCAN", "[get] ref startMeasurement FAIL status=0x%02X", status);
-        sensor_data[i].valid = 0;
-        return 1;
-    }
-    LOG_D("SCAN", "[get] ref trigger OK");
+        /*启动参考传感器单次测量*/
+        sensor_timing.reference_us=plat_time_us();
+        status = drv()->trigger(&reference_sensors[i], 0);
+        if(status != 0)
+        {
+            LOG_D("SCAN", "[get] ref startMeasurement FAIL status=0x%02X", status);
+            sensor_data[i].valid = 0;
+            return 1;
+        }
+        LOG_D("SCAN", "[get] ref trigger OK");
 
-    /*等待测量完成*/
-    Delay_ms(drv()->settle_ms);
+        /*等待测量完成*/
+        Delay_ms(drv()->settle_ms);
+    }
     IWDG_Feed();  /* 延时后立即喂狗，防止校准过程看门狗复位 */
     sensor_timing.error=0;
     if (wait_for_sensor_pair()) {
@@ -336,6 +343,9 @@ uint8_t get_sensor_data()
     }
 
     /*读取实际传感器数据*/
+    /* Continuous timestamps describe host read observations, not conversion
+     * instants; triggered remains false so compensation never extrapolates them. */
+    if(continuous_pair) sensor_timing.actual_us=plat_time_us();
     sensor_timing.error=1;
     status = drv()->read(&actual_sensors[i], 0, &sensor_data[i].actual);
     if(status != 0)
@@ -348,6 +358,7 @@ uint8_t get_sensor_data()
           sensor_data[i].actual.x, sensor_data[i].actual.y, sensor_data[i].actual.z);
 
     /*读取参考传感器数据*/
+    if(continuous_pair) sensor_timing.reference_us=plat_time_us();
     status = drv()->read(&reference_sensors[i], 0, &sensor_data[i].reference);
     if(status != 0)
     {

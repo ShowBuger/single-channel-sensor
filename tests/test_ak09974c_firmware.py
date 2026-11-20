@@ -318,6 +318,48 @@ class AK09974CTests(unittest.TestCase):
         self.sample()
         self.assertGreaterEqual(self.f.bus.now - before, 4.0)   # next 5ms cycle, not stale data
 
+    def test_continuous_ready_pair_reads_without_fixed_wait_or_trigger(self):
+        self.scan()
+        f=self.f
+        f.bus.now+=10
+        writes=(list(self.actual.writes),list(self.ref.writes))
+        delays=[]
+        f.stub('Delay_ms',lambda: delays.append(f.reg(0)))
+        self.sample()
+        self.assertEqual(delays,[])
+        self.assertEqual((self.actual.writes,self.ref.writes),writes)
+        self.assertEqual((self.actual.drdy,self.ref.drdy),(0,0))
+        timing=bytes(f.u.mem_read(f.sym['sensor_timing'],24))
+        self.assertEqual(timing[15],0)  # observed, not a host-trigger timestamp
+        self.assertEqual(struct.unpack_from('<II',timing),
+                         (int(f.bus.now*1000),int(f.bus.now*1000)))
+
+    def test_continuous_pair_waits_for_slower_reference_and_recovers_after_timeout(self):
+        self.scan()
+        f=self.f
+        f.bus.now+=10
+        self.actual.tick()
+        self.ref.drdy=0
+        self.ref.next_cycle=f.bus.now+7
+        before=f.bus.now
+        self.sample()
+        self.assertGreaterEqual(f.bus.now-before,7)
+        self.assertEqual((self.actual.drdy,self.ref.drdy),(0,0))
+        # A missing reference must not consume the actual device's unread sample.
+        f.bus.now+=10
+        self.actual.tick()
+        self.ref.drdy=0
+        self.ref.next_cycle=None
+        before=f.bus.now
+        self.assertEqual(f.call('get_sensor_data'),1)
+        self.assertGreaterEqual(f.bus.now-before,99.999)
+        self.assertLessEqual(f.bus.now-before,101)
+        self.assertEqual(self.actual.drdy,1)
+        self.assertEqual(f.u.mem_read(f.sym['sensor_data']+32,1),b'\x00')
+        self.assertEqual(f.u.mem_read(f.sym['sensor_timing']+16,1),b'\x03')
+        self.ref.next_cycle=f.bus.now+1
+        self.sample()
+
     def test_single_mode_triggers_each_sample(self):
         self.assertEqual(self.f.parse({'product': 'MA03', 'sensor': {'opmode': 0}}), 0)
         self.scan()
