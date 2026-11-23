@@ -244,145 +244,135 @@ uint8_t sensor_stop()
    return 0;	
 }
 
-static uint8_t wait_for_sensor_pair(void)
+/* 采集状态由调用方持有，等待过程中不占用总线，也不修改算法状态。 */
+uint32_t Sensor_AcquisitionPeriodMs(void)
 {
-    /* Drivers without a status register (MLX90393) are ready once settle_ms passed. */
-    if (!drv()->ready) return 0;
-
-    uint32_t start = plat_tick_ms();
-    for (;;) {
-        int8_t actual, reference;
-        IWDG_Feed();
-        /* Read both statuses (actual first) before judging, as the original
-         * per-sensor loops did; a failed status read aborts immediately. */
-        actual = drv()->ready(&actual_sensors[0]);
-        if (actual == SENSOR_READ_ERROR) { sensor_timing.error=1; return 1; }
-        reference = drv()->ready(&reference_sensors[0]);
-        if (reference == SENSOR_READ_ERROR) { sensor_timing.error=1; return 1; }
-        if (actual == SENSOR_FAULT || reference == SENSOR_FAULT) { sensor_timing.error=2; return 1; }
-        if (actual == SENSOR_READY && reference == SENSOR_READY) return 0;
-        if ((uint32_t)(plat_tick_ms() - start) >= 100U) {
-            sensor_timing.error=3;
-            LOG_W("SCAN", "Conversion timeout: actual=%d ref=%d", actual, reference);
-            return 1;
-        }
-        Delay_ms(1);
-    }
+    return drv() && drv()->settle_ms>=20 ? 50U : 10U;
 }
 
-/**
- * 函数: get_sensor_data
- * 功能: 获取实际/参考传感器对的物理量数据
- * 参数: 无
- * 返回: 0-成功, 1-失败
- * 说明: 单次模式触发后等待；MA03 连续模式直接查询新数据，再读取完整传感器对。
- */
-uint8_t get_sensor_data()
+void Sensor_AcquisitionCancel(SensorAcquisition *acq)
 {
-   int i = 0;
-   uint8_t status;
+    /* 取消主机端待完成的样本；传感器模式切换仍由配置流程负责。 */
+    acq->phase=SENSOR_ACQ_IDLE;
+    acq->sample.valid=0;
+}
 
+uint32_t Sensor_AcquisitionWaitMs(const SensorAcquisition *acq)
+{
+    if(acq->phase!=SENSOR_ACQ_WAIT && acq->phase!=SENSOR_ACQ_READY) return 0;
+    int32_t remaining=(int32_t)(acq->due_ms-plat_tick_ms());
+    return remaining>0 ? (uint32_t)remaining : 0;
+}
+
+static SensorAcquisitionResult acquisition_finish(SensorAcquisition *acq,uint8_t error)
+{
+    acq->timing.error=error;
+    acq->sample.valid=error==0;
+    acq->phase=SENSOR_ACQ_IDLE;
+    return SENSOR_ACQ_COMPLETE;
+}
+
+SensorAcquisitionResult Sensor_AcquisitionStep(SensorAcquisition *acq)
+{
     static uint32_t sequence;
-    memset(&sensor_timing,0,sizeof(sensor_timing));
-    sensor_timing.seq=sequence++;
+    if(acq->phase==SENSOR_ACQ_IDLE) {
+        memset(acq,0,sizeof(*acq));
+        acq->timing.seq=sequence++;
 #ifdef USE_FREERTOS
-    sensor_timing.rate_hz=(drv() && drv()->settle_ms>=20) ? 20 : 100;
+        acq->timing.rate_hz=1000U/Sensor_AcquisitionPeriodMs();
 #else
-    sensor_timing.rate_hz=10; /* nominal rate of the maintained bare-metal loop */
+        acq->timing.rate_hz=10;
 #endif
-    sensor_timing.timed=1;
-    sensor_timing.error=1;
-    sensor_timing.actual_us=plat_time_us();
-    sensor_timing.reference_us=sensor_timing.actual_us;
-    sensor_data[i].valid = 0;
-    processed_sensor_data[i].valid = 0;
-    if(SENSOR_Run[i] == 0)
-    {
-        sensor_data[i].valid = 0;  // 标记数据无效
-        return 1;
+        acq->timing.timed=1;
+        acq->timing.actual_us=plat_time_us();
+        acq->timing.reference_us=acq->timing.actual_us;
+        acq->timing.error=1;
+        acq->phase=SENSOR_ACQ_TRIGGER;
     }
-
-    /*启动实际传感器单次测量*/
-    sensor_timing.triggered=!drv()->host_triggered ||
-        (drv()->host_triggered(&actual_sensors[i]) && drv()->host_triggered(&reference_sensors[i]));
-    /* AK09974C 连续转换独立于主机读取运行，无需每轮调用无效的触发操作，
-     * 也无需等待单次转换的固定延时。
-     * 仍须确认两颗传感器的 DRDY 均已置位，才读取任一传感器的样本。 */
-    uint8_t continuous_pair=drv()->type==SENSOR_TYPE_AK09974C && drv()->host_triggered &&
-        !drv()->host_triggered(&actual_sensors[i]) && !drv()->host_triggered(&reference_sensors[i]);
-    if(!continuous_pair) {
-        sensor_timing.actual_us=plat_time_us();
-        status = drv()->trigger(&actual_sensors[i], 0);
-        if(status != 0)
-        {
-            LOG_D("SCAN", "[get] actual startMeasurement FAIL status=0x%02X", status);
-            sensor_data[i].valid = 0;
-            return 1;
+    if(!SENSOR_Run[0] || !drv()) {
+        Sensor_AcquisitionCancel(acq);
+        return SENSOR_ACQ_CANCELLED;
+    }
+    if(Sensor_AcquisitionWaitMs(acq)) return SENSOR_ACQ_PENDING;
+    switch(acq->phase) {
+    case SENSOR_ACQ_TRIGGER:
+        acq->continuous=drv()->host_triggered &&
+            !drv()->host_triggered(&actual_sensors[0]) &&
+            !drv()->host_triggered(&reference_sensors[0]);
+        acq->timing.triggered=!drv()->host_triggered ||
+            (drv()->host_triggered(&actual_sensors[0]) && drv()->host_triggered(&reference_sensors[0]));
+        if(!acq->continuous) {
+            acq->timing.actual_us=plat_time_us();
+            if(drv()->trigger(&actual_sensors[0],0)) return acquisition_finish(acq,1);
+            acq->timing.reference_us=plat_time_us();
+            if(drv()->trigger(&reference_sensors[0],0)) return acquisition_finish(acq,1);
+            acq->due_ms=plat_tick_ms()+drv()->settle_ms;
+            acq->phase=SENSOR_ACQ_WAIT;
+        } else {
+            acq->poll_started_ms=plat_tick_ms();
+            acq->due_ms=acq->poll_started_ms;
+            acq->phase=SENSOR_ACQ_READY;
         }
-        LOG_D("SCAN", "[get] actual trigger OK");
-
-        /*启动参考传感器单次测量*/
-        sensor_timing.reference_us=plat_time_us();
-        status = drv()->trigger(&reference_sensors[i], 0);
-        if(status != 0)
-        {
-            LOG_D("SCAN", "[get] ref startMeasurement FAIL status=0x%02X", status);
-            sensor_data[i].valid = 0;
-            return 1;
+        return SENSOR_ACQ_PENDING;
+    case SENSOR_ACQ_WAIT:
+        /* 截止时间基于原定转换完成时刻，任务晚运行不能延长超时窗口。 */
+        acq->poll_started_ms=acq->due_ms;
+        acq->due_ms=plat_tick_ms();
+        acq->phase=SENSOR_ACQ_READY;
+        return SENSOR_ACQ_PENDING;
+    case SENSOR_ACQ_READY:
+        if((uint32_t)(plat_tick_ms()-acq->poll_started_ms)>100U)
+            return acquisition_finish(acq,3);
+        if(drv()->ready) {
+            int8_t actual=drv()->ready(&actual_sensors[0]);
+            if(actual==SENSOR_READ_ERROR) return acquisition_finish(acq,1);
+            int8_t reference=drv()->ready(&reference_sensors[0]);
+            if(reference==SENSOR_READ_ERROR) return acquisition_finish(acq,1);
+            if(actual==SENSOR_FAULT || reference==SENSOR_FAULT) return acquisition_finish(acq,2);
+            if(actual!=SENSOR_READY || reference!=SENSOR_READY) {
+                if((uint32_t)(plat_tick_ms()-acq->poll_started_ms)>=100U)
+                    return acquisition_finish(acq,3);
+                acq->due_ms=plat_tick_ms()+1U;
+                return SENSOR_ACQ_PENDING;
+            }
         }
-        LOG_D("SCAN", "[get] ref trigger OK");
-
-        /*等待测量完成*/
-        Delay_ms(drv()->settle_ms);
+        /* 就绪查询不会清除新数据状态，两颗均就绪后才读取任一样本。 */
+        acq->phase=SENSOR_ACQ_READ;
+        return SENSOR_ACQ_PENDING;
+    case SENSOR_ACQ_READ:
+        /* 连续模式时间戳仅表示读取观测时刻，不能用于转换时刻外推。 */
+        if(acq->continuous) acq->timing.actual_us=plat_time_us();
+        if(drv()->read(&actual_sensors[0],0,&acq->sample.actual)) return acquisition_finish(acq,1);
+        if(acq->continuous) acq->timing.reference_us=plat_time_us();
+        if(drv()->read(&reference_sensors[0],0,&acq->sample.reference)) return acquisition_finish(acq,1);
+        int32_t skew=(int32_t)(acq->timing.actual_us-acq->timing.reference_us);
+        if(acq->timing.triggered && (skew>5000 || skew < -5000)) return acquisition_finish(acq,4);
+        return acquisition_finish(acq,0);
+    default:
+        Sensor_AcquisitionCancel(acq);
+        return SENSOR_ACQ_CANCELLED;
     }
-    IWDG_Feed();  /* 延时后立即喂狗，防止校准过程看门狗复位 */
-    sensor_timing.error=0;
-    if (wait_for_sensor_pair()) {
-        sensor_data[i].valid = 0;
-        return 1;
-    }
-
-    /*读取实际传感器数据*/
-    /* Continuous timestamps describe host read observations, not conversion
-     * instants; triggered remains false so compensation never extrapolates them. */
-    if(continuous_pair) sensor_timing.actual_us=plat_time_us();
-    sensor_timing.error=1;
-    status = drv()->read(&actual_sensors[i], 0, &sensor_data[i].actual);
-    if(status != 0)
-    {
-        LOG_D("SCAN", "[get] actual readMeasurement FAIL status=0x%02X", status);
-        sensor_data[i].valid = 0;
-        return 1;
-    }
-    LOG_D("SCAN", "[get] actual read: X=%.2f Y=%.2f Z=%.2f",
-          sensor_data[i].actual.x, sensor_data[i].actual.y, sensor_data[i].actual.z);
-
-    /*读取参考传感器数据*/
-    if(continuous_pair) sensor_timing.reference_us=plat_time_us();
-    status = drv()->read(&reference_sensors[i], 0, &sensor_data[i].reference);
-    if(status != 0)
-    {
-        LOG_D("SCAN", "[get] ref readMeasurement FAIL status=0x%02X", status);
-        sensor_data[i].valid = 0;
-        return 1;
-    }
-    LOG_D("SCAN", "[get] ref read: X=%.2f Y=%.2f Z=%.2f",
-          sensor_data[i].reference.x, sensor_data[i].reference.y, sensor_data[i].reference.z);
-
-    /*标记数据有效*/
-    sensor_timing.error=0;
-    int32_t skew=(int32_t)(sensor_timing.actual_us-sensor_timing.reference_us);
-    if(sensor_timing.triggered && (skew>5000 || skew < -5000)) {
-        sensor_timing.error=4;
-        sensor_data[i].valid=0;
-        return 1;
-    }
-    sensor_data[i].valid = 1;
-    /* P4: data_process() moved to T_PROC (algorithm task separation) */
-    return 0;
 }
 
-
+/* 启动期、现有标定及裸机保留同步入口，复用同一状态机；
+ * RTOS 正常采集直接调用 Step，在各次等待之间释放传感器锁。 */
+uint8_t get_sensor_data(void)
+{
+    SensorAcquisition acq={0};
+    SensorAcquisitionResult result;
+    do {
+        IWDG_Feed();
+        result=Sensor_AcquisitionStep(&acq);
+        if(result==SENSOR_ACQ_PENDING) {
+            uint32_t wait=Sensor_AcquisitionWaitMs(&acq);
+            if(wait) Delay_ms(wait);
+        }
+    } while(result==SENSOR_ACQ_PENDING);
+    sensor_data[0]=acq.sample;
+    sensor_timing=acq.timing;
+    processed_sensor_data[0].valid=0;
+    return result!=SENSOR_ACQ_COMPLETE || !acq.sample.valid;
+}
 
 
 /**

@@ -37,6 +37,8 @@ uint32_t plat_cycles_per_us(void);
 typedef void (*plat_uart_rx_cb)(uint8_t byte);   /* called from interrupt context */
 void plat_uart_init(uint32_t baud, plat_uart_rx_cb on_rx);
 void plat_uart_write(const uint8_t *data, uint16_t len);   /* blocking */
+/* 查询端口累计发送失败数；H7 调度运行期由 DMA 发送，任务等待完成通知。 */
+uint32_t plat_uart_tx_errors(void);
 
 /* ---- software I2C pins (open-drain) ------------------------------------ */
 uint8_t plat_swi2c_bus_count(void);

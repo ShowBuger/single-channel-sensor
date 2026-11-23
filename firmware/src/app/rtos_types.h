@@ -24,7 +24,7 @@ typedef struct {
 
 /* ── TX message: T_CMD/T_PROC → T_TX ──────────────────────────────────── */
 
-#define TX_MSG_MAX_LEN  384   /**< Maximum message length (includes null terminator) */
+#define TX_MSG_MAX_LEN  1280  /**< 可容纳完整 CFG 帧，含结束符。 */
 
 /**
  * Message type for the single-writer transmitter.

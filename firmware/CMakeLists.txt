@@ -128,7 +128,7 @@ add_link_options(
     -u _printf_float      # enable %f in nano.specs
 )
 if(FW_EMU_SP_FPU)
-    add_link_options(-Wl,--undefined=data_process)
+    add_link_options(-Wl,--undefined=data_process -Wl,--undefined=CommandHandler_Process)
 endif()
 
 # ── Include directories ───────────────────────────────────────────────────────

@@ -9,24 +9,27 @@ uint8_t Serial_RxData;
 uint8_t Serial_RxFlag;
 
 #define CMD_BUFFER_SIZE 64
-static char             cmdBuffer[CMD_BUFFER_SIZE];
-static uint8_t          cmdIndex     = 0;
-static volatile uint8_t cmdReadyFlag = 0;
+#ifdef USE_FREERTOS
+#define RX_RING_SIZE 1024U
+#else
+#define RX_RING_SIZE 128U
+#endif
+static char cmdBuffer[CMD_BUFFER_SIZE];
+static uint16_t s_rx_ring[RX_RING_SIZE];
+static uint32_t s_rx_write,s_rx_read,s_rx_drops,s_line_drops;
+static uint8_t s_rx_gap,s_discard_line;
+static unsigned s_cmd_index;
 
-/* Interrupt context: assemble one command line, terminated by CR or LF. */
+/* ISR 只写入字节；附加的 bit8 表示前面有丢字节，接收方须丢弃残行。 */
 static void on_rx_byte(uint8_t b)
 {
     Serial_RxData = b;
     Serial_RxFlag = 1;
-    if (b == '\r' || b == '\n') {
-        if (cmdIndex > 0) {
-            cmdBuffer[cmdIndex] = '\0';
-            cmdReadyFlag = 1;
-            cmdIndex     = 0;
-        }
-    } else if (cmdIndex < CMD_BUFFER_SIZE - 1) {
-        cmdBuffer[cmdIndex++] = (char)b;
-    }
+    uint32_t read=__atomic_load_n(&s_rx_read,__ATOMIC_ACQUIRE);
+    if(s_rx_write-read>=RX_RING_SIZE) { s_rx_drops++; s_rx_gap=1; return; }
+    s_rx_ring[s_rx_write & (RX_RING_SIZE-1U)]=(uint16_t)b | (s_rx_gap ? 0x100U : 0U);
+    s_rx_gap=0;
+    __atomic_store_n(&s_rx_write,s_rx_write+1U,__ATOMIC_RELEASE);
 }
 
 void Serial_Init(void)
@@ -103,12 +106,27 @@ uint8_t Serial_GetRxData(void)
 
 uint8_t Serial_GetCommandFlag(void)
 {
-    if (cmdReadyFlag)
-    {
-        cmdReadyFlag = 0;
-        return 1;
+    /* 单消费者在任务上下文切行；ISR 不再覆盖正在执行的命令。 */
+    while(s_rx_read!=__atomic_load_n(&s_rx_write,__ATOMIC_ACQUIRE)) {
+        uint16_t item=s_rx_ring[s_rx_read & (RX_RING_SIZE-1U)];
+        __atomic_store_n(&s_rx_read,s_rx_read+1U,__ATOMIC_RELEASE);
+        uint8_t b=(uint8_t)item;
+        if(item&0x100U) { s_cmd_index=0; s_discard_line=1; s_line_drops++; }
+        if(b=='\r' || b=='\n') {
+            if(s_discard_line) { s_discard_line=0; s_cmd_index=0; continue; }
+            if(s_cmd_index) { cmdBuffer[s_cmd_index]=0; s_cmd_index=0; return 1; }
+        } else if(!s_discard_line) {
+            if(!b || s_cmd_index>=sizeof(cmdBuffer)-1U) {
+                s_cmd_index=0; s_discard_line=1; s_line_drops++;
+            } else cmdBuffer[s_cmd_index++]=(char)b;
+        }
     }
     return 0;
+}
+
+void Serial_GetRxStats(uint32_t *bytes,uint32_t *lines)
+{
+    *bytes=s_rx_drops; *lines=s_line_drops;
 }
 
 char *Serial_GetCommandBuffer(void)

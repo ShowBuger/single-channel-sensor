@@ -22,4 +22,12 @@ typedef struct {
 void rtos_heartbeat_current(void);
 void rtos_get_service_status(RtosServiceStatus *status);
 
+typedef struct {
+    uint32_t acquired, acquisition_us, acquisition_max_us, acquisition_overruns;
+    uint32_t processed, processing_us, processing_max_us, lock_max_us;
+    uint32_t late_wakes;
+} RtosPerfStatus;
+/* 耗时为主机执行观测值，包含期间的任务抢占，不等于纯 CPU 运算耗时。 */
+void rtos_get_perf_status(RtosPerfStatus *status);
+
 #endif

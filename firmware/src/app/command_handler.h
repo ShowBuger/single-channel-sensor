@@ -36,11 +36,15 @@ void CommandHandler_Init(void);
  * @param callback Function to call for sending responses, or NULL for direct Serial_Printf
  */
 void CommandHandler_SetResponseCallback(CommandHandler_ResponseCallback callback);
+/* 协议模块统一通过此接口发送回复，运行期由 T_TX 输出。 */
+void CommandHandler_Replyf(const char *fmt, ...);
 
 /**
  * @brief Process pending commands: 0=none, 1=read-only, 2=configuration/control.
  */
 uint8_t CommandHandler_Process(void);
+/* 处理已由接收层取出的完整命令，返回值同 Process。 */
+uint8_t CommandHandler_ProcessReady(const char *cmd);
 
 #ifdef __cplusplus
 }

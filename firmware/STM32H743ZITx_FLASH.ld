@@ -136,6 +136,14 @@ SECTIONS
     __bss_end__ = _ebss;
   } >RAM
 
+  /* DMA1 无法访问 DTCM；独占的 AXI SRAM 缓冲按缓存行对齐。 */
+  .dma_tx (NOLOAD) :
+  {
+    . = ALIGN(32);
+    *(.dma_tx)
+    . = ALIGN(32);
+  } >RAM_D1
+
   /* User_heap_stack section, used to check that there is enough RAM left */
   ._user_heap_stack :
   {

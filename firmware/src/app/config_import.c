@@ -3,6 +3,7 @@
 #include "config_manager.h"
 #include "sensor_manager.h"
 #include "algo_params.h"
+#include "command_handler.h"
 #include "drivers/bsp/bsp_uart.h"
 #include "drivers/bsp/log_manager.h"
 #include <string.h>
@@ -39,7 +40,7 @@ void ConfigImport_ProcessCommand(const char *cmd)
         int size = atoi(cmd + 16);
         if (size <= 0 || size >= IMPORT_BUFFER_SIZE)
         {
-            Serial_Printf("IMPORT_ERROR: size=%d exceeds buffer=%d\r\n", size, IMPORT_BUFFER_SIZE);
+            CommandHandler_Replyf("IMPORT_ERROR: size=%d exceeds buffer=%d\r\n", size, IMPORT_BUFFER_SIZE);
             import_state = IMPORT_STATE_ERROR;
             return;
         }
@@ -48,14 +49,14 @@ void ConfigImport_ProcessCommand(const char *cmd)
         import_index = 0;
         import_state = IMPORT_STATE_RECEIVING;
         memset(import_buffer, 0, sizeof(import_buffer));
-        Serial_Printf("READY\r\n");
+        CommandHandler_Replyf("READY\r\n");
     }
     /* ML IMPORT_DATA <json_chunk> */
     else if (strncmp(cmd, "ML IMPORT_DATA ", 15) == 0)
     {
         if (import_state != IMPORT_STATE_RECEIVING)
         {
-            Serial_Printf("IMPORT_ERROR: not in receiving state\r\n");
+            CommandHandler_Replyf("IMPORT_ERROR: not in receiving state\r\n");
             return;
         }
 
@@ -64,26 +65,26 @@ void ConfigImport_ProcessCommand(const char *cmd)
 
         if (import_index + len >= IMPORT_BUFFER_SIZE || import_index + len > import_expected_size)
         {
-            Serial_Printf("IMPORT_ERROR: buffer overflow\r\n");
+            CommandHandler_Replyf("IMPORT_ERROR: buffer overflow\r\n");
             import_state = IMPORT_STATE_ERROR;
             return;
         }
 
         memcpy(import_buffer + import_index, data, len);
         import_index += len;
-        Serial_Printf("ACK_%u\r\n", import_index);
+        CommandHandler_Replyf("ACK_%u\r\n", import_index);
     }
     /* ML IMPORT_END */
     else if (strcmp(cmd, "ML IMPORT_END") == 0)
     {
         if (import_state != IMPORT_STATE_RECEIVING)
         {
-            Serial_Printf("IMPORT_ERROR: not in receiving state\r\n");
+            CommandHandler_Replyf("IMPORT_ERROR: not in receiving state\r\n");
             return;
         }
 
         if (import_index != import_expected_size) {
-            Serial_Printf("IMPORT_ERROR: incomplete payload\r\n");
+            CommandHandler_Replyf("IMPORT_ERROR: incomplete payload\r\n");
             import_state = IMPORT_STATE_ERROR;
             return;
         }
@@ -95,7 +96,7 @@ void ConfigImport_ProcessCommand(const char *cmd)
 
         if (JsonConfig_Parse(import_buffer, &new_config, &result) != 0)
         {
-            Serial_Printf("IMPORT_ERROR: parse failed at line %u, key=%s, status=%u\r\n",
+            CommandHandler_Replyf("IMPORT_ERROR: parse failed at line %u, key=%s, status=%u\r\n",
                           result.error_line, result.error_key, result.status);
             import_state = IMPORT_STATE_ERROR;
             return;
@@ -105,7 +106,7 @@ void ConfigImport_ProcessCommand(const char *cmd)
         uint8_t validation_error = JsonConfig_Validate(&new_config);
         if (validation_error != 0)
         {
-            Serial_Printf("IMPORT_ERROR: validation failed code=%u (product/type/range)\r\n", validation_error);
+            CommandHandler_Replyf("IMPORT_ERROR: validation failed code=%u (product/type/range)\r\n", validation_error);
             import_state = IMPORT_STATE_ERROR;
             return;
         }
@@ -124,7 +125,7 @@ void ConfigImport_ProcessCommand(const char *cmd)
         /* Save to flash */
         if (Config_Save_All() != 0)
         {
-            Serial_Printf("IMPORT_ERROR: save to flash failed\r\n");
+            CommandHandler_Replyf("IMPORT_ERROR: save to flash failed\r\n");
             import_state = IMPORT_STATE_ERROR;
             return;
         }
@@ -134,18 +135,18 @@ void ConfigImport_ProcessCommand(const char *cmd)
         sensor_stop();
         uint8_t failed = was_running ? sensor_start() : (Scan_Ports() == 0);
         if (failed) {
-            Serial_Printf("IMPORT_ERROR: config saved but sensor apply failed\r\n");
+            CommandHandler_Replyf("IMPORT_ERROR: config saved but sensor apply failed\r\n");
             import_state = IMPORT_STATE_ERROR;
             return;
         }
 
         import_state = IMPORT_STATE_COMPLETE;
-        Serial_Printf("IMPORT_OK: config applied and saved\r\n");
+        CommandHandler_Replyf("IMPORT_OK: config applied and saved\r\n");
     }
     /* ML IMPORT_CANCEL */
     else if (strcmp(cmd, "ML IMPORT_CANCEL") == 0)
     {
         ConfigImport_Reset();
-        Serial_Printf("IMPORT_CANCELLED\r\n");
+        CommandHandler_Replyf("IMPORT_CANCELLED\r\n");
     }
 }

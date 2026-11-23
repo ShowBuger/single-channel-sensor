@@ -16,6 +16,24 @@ extern uint8_t SENSOR_List[1], SENSOR_Run[1];
 extern SensorPair_Data sensor_data[1], processed_sensor_data[1];
 extern SensorPair_Calibration sensor_calibration[1];
 extern AlgoTiming_t sensor_timing;
+
+typedef enum {
+    SENSOR_ACQ_IDLE, SENSOR_ACQ_TRIGGER, SENSOR_ACQ_WAIT,
+    SENSOR_ACQ_READY, SENSOR_ACQ_READ
+} SensorAcquisitionPhase;
+typedef enum { SENSOR_ACQ_PENDING, SENSOR_ACQ_COMPLETE, SENSOR_ACQ_CANCELLED } SensorAcquisitionResult;
+typedef struct {
+    AlgoPair_t sample;
+    AlgoTiming_t timing;
+    SensorAcquisitionPhase phase;
+    uint32_t due_ms, poll_started_ms;
+    uint8_t continuous;
+} SensorAcquisition;
+/* 每次只推进一个阶段，访问总线时由调用方持锁；等待期间可释放锁。 */
+SensorAcquisitionResult Sensor_AcquisitionStep(SensorAcquisition *acq);
+uint32_t Sensor_AcquisitionWaitMs(const SensorAcquisition *acq);
+void Sensor_AcquisitionCancel(SensorAcquisition *acq);
+uint32_t Sensor_AcquisitionPeriodMs(void);
 void Sensor_ProcessSample(const AlgoPair_t *sample, const AlgoTiming_t *timing);
 void Sensor_ResetAlgorithm(void);
 const AlgoCounters_t *Sensor_AlgoCounters(void);

@@ -3,6 +3,7 @@
 #include "board_pins.h"
 
 static UART_HandleTypeDef s_uart;
+static uint32_t s_tx_errors;
 static plat_uart_rx_cb    s_on_rx;
 
 void plat_uart_init(uint32_t baud, plat_uart_rx_cb on_rx)
@@ -40,8 +41,10 @@ void plat_uart_init(uint32_t baud, plat_uart_rx_cb on_rx)
 
 void plat_uart_write(const uint8_t *data, uint16_t len)
 {
-    HAL_UART_Transmit(&s_uart, (uint8_t *)data, len, HAL_MAX_DELAY);
+    if(HAL_UART_Transmit(&s_uart, (uint8_t *)data, len, HAL_MAX_DELAY)!=HAL_OK) s_tx_errors++;
 }
+
+uint32_t plat_uart_tx_errors(void) { return s_tx_errors; }
 
 void BOARD_UART_IRQHandler(void)
 {

@@ -15,6 +15,8 @@ uint8_t Serial_GetRxFlag(void);
 uint8_t Serial_GetRxData(void);
 uint8_t Serial_GetCommandFlag(void);
 char   *Serial_GetCommandBuffer(void);
+/* 累计丢弃的接收字节数和无效命令行数。 */
+void Serial_GetRxStats(uint32_t *bytes,uint32_t *lines);
 void    Serial_ProcessCommand(void);
 
 #endif

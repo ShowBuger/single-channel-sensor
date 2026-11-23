@@ -55,15 +55,16 @@ static void SendResponse(const char *response)
  * SendResponsef: Printf-style variant of SendResponse.
  * P5: Formats message to temporary buffer, then calls SendResponse.
  */
-static void SendResponsef(const char *fmt, ...)
+void CommandHandler_Replyf(const char *fmt, ...)
 {
-    char buf[256];  /* Same size as Serial_Printf's internal buffer */
+    char buf[256];  /* 单次格式化片段，GETCFG 在 T_CMD 的发送回调中聚合为完整帧。 */
     va_list args;
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     SendResponse(buf);
 }
+#define SendResponsef CommandHandler_Replyf
 
 /* -----------------------------------------------------------------------
  * Forward declarations of command handlers
@@ -153,7 +154,11 @@ uint8_t CommandHandler_Process(void)
 {
     if (!Serial_GetCommandFlag()) return 0;
 
-    char *cmd = Serial_GetCommandBuffer();
+    return CommandHandler_ProcessReady(Serial_GetCommandBuffer());
+}
+
+uint8_t CommandHandler_ProcessReady(const char *cmd)
+{
 
     /* Priority 1: Handle import state commands */
     if (ConfigImport_GetState() != IMPORT_STATE_IDLE)
@@ -173,7 +178,8 @@ uint8_t CommandHandler_Process(void)
     for (uint32_t i = 0; i < COMMAND_TABLE_SIZE; i++)
     {
         size_t cmd_len = strlen(g_command_table[i].cmd_name);
-        if (strncmp(cmd, g_command_table[i].cmd_name, cmd_len) == 0)
+        if (strncmp(cmd, g_command_table[i].cmd_name, cmd_len) == 0 &&
+            (g_command_table[i].cmd_name[cmd_len-1]==' ' || cmd[cmd_len]=='\0'))
         {
             CommandHandler_Func fn=g_command_table[i].handler;
             uint8_t read_only=fn==Handle_GetCfg || fn==Handle_Version || fn==Handle_Status ||
@@ -467,6 +473,17 @@ static void Handle_Prof(const char *cmd)
         (unsigned long)c.received,(unsigned long)c.accepted,(unsigned long)c.invalid,
         (unsigned long)c.spikes,(unsigned long)c.steps,(unsigned long)c.forced_accepts);
     for(unsigned i=0;i<ALGO_STAGE_COUNT;i++) SendResponsef("PROF stage=%u runs=%lu\r\n",i,(unsigned long)c.stage_runs[i]);
+#ifdef USE_FREERTOS
+    RtosPerfStatus perf;
+    rtos_get_perf_status(&perf);
+    SendResponsef("PERF acquired=%lu acq_us=%lu acq_max_us=%lu overruns=%lu late_wakes=%lu\r\n",
+        (unsigned long)perf.acquired,(unsigned long)perf.acquisition_us,
+        (unsigned long)perf.acquisition_max_us,(unsigned long)perf.acquisition_overruns,
+        (unsigned long)perf.late_wakes);
+    SendResponsef("PERF processed=%lu proc_us=%lu proc_max_us=%lu lock_max_us=%lu\r\n",
+        (unsigned long)perf.processed,(unsigned long)perf.processing_us,
+        (unsigned long)perf.processing_max_us,(unsigned long)perf.lock_max_us);
+#endif
 }
 static void Handle_Status(const char *cmd)
 {
@@ -475,6 +492,10 @@ static void Handle_Status(const char *cmd)
     SendResponsef("STATUS running=%u calibrated=%u profile=%s bus=%lu faults=%lu timeouts=%lu skewed=%lu\r\n",
         SENSOR_Run[0],sensor_calibration[0].calibrated,g_algo.config.profile==ALGO_PROFILE_V2?"v2":"legacy",
         (unsigned long)c.bus_errors,(unsigned long)c.faults,(unsigned long)c.timeouts,(unsigned long)c.skewed);
+    uint32_t rx_bytes,rx_lines;
+    Serial_GetRxStats(&rx_bytes,&rx_lines);
+    SendResponsef("UART rx_drops=%lu line_drops=%lu tx_errors=%lu\r\n",
+        (unsigned long)rx_bytes,(unsigned long)rx_lines,(unsigned long)plat_uart_tx_errors());
     const SensorCalibrationMetadata *m=&sensor_calibration_metadata;
     SendResponsef("CALIB version=%u samples=%u attempts=%u t=%lu duration=%lu rate=%.3f temp_valid=%u failure=%u checksum=%08lX\r\n",
         m->version,m->samples,m->attempts,(unsigned long)m->timestamp_us,(unsigned long)m->duration_us,

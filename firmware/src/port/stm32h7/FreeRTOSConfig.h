@@ -27,7 +27,7 @@
 #define configIDLE_SHOULD_YIELD                  1
 
 /* Memory allocation */
-#define configTOTAL_HEAP_SIZE                    (32 * 1024)  /* Six tasks, calibration stacks, TX/log queues */
+#define configTOTAL_HEAP_SIZE                    (48 * 1024)  /* 六任务栈、完整协议帧及日志队列。 */
 #define configSUPPORT_STATIC_ALLOCATION          0
 #define configSUPPORT_DYNAMIC_ALLOCATION         1
 

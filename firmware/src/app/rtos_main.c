@@ -23,6 +23,7 @@ static QueueHandle_t s_trace_queue;
 static QueueHandle_t s_log_queue;
 static EventGroupHandle_t s_heartbeats;
 static RtosServiceStatus s_services;
+static RtosPerfStatus s_perf;
 static SemaphoreHandle_t s_sensor_lock;
 static uint32_t s_epoch=1;
 static uint32_t s_sample_drops,s_output_drops;
@@ -55,7 +56,15 @@ void rtos_heartbeat_current(void)
  * own heartbeat; waiting tasks cannot report on its behalf. */
 static void sensor_lock(void)
 {
+    uint32_t start=plat_time_us();
     while(xSemaphoreTake(s_sensor_lock,SERVICE_WAIT)!=pdPASS) rtos_heartbeat_current();
+    uint32_t elapsed=plat_time_us()-start;
+    if(elapsed>s_perf.lock_max_us) s_perf.lock_max_us=elapsed;
+}
+
+void rtos_get_perf_status(RtosPerfStatus *status)
+{
+    taskENTER_CRITICAL(); *status=s_perf; taskEXIT_CRITICAL();
 }
 
 static void log_drop(void)
@@ -147,10 +156,15 @@ static void task_acquisition(void *param)
 {
     (void)param;
     TickType_t wake=xTaskGetTickCount();
+    SensorAcquisition acq={0};
+    uint32_t acquisition_epoch=0,acquisition_started=0;
     for(;;) {
         IWDG_Feed();
         sensor_lock();
+        uint8_t pending=0;
+        uint32_t wait_ms=0;
         if(s_calibration_pending) {
+            Sensor_AcquisitionCancel(&acq);
             s_sample_drops+=uxQueueMessagesWaiting(s_sample_queue);
             xQueueReset(s_sample_queue); s_epoch++;
             s_calibration_result=Sensor_CalibrateOwned();
@@ -158,14 +172,38 @@ static void task_acquisition(void *param)
             xTaskNotifyGive(s_cmd_task);
             wake=xTaskGetTickCount();
         } else if(SENSOR_Run[0]) {
-            SamplePacket_t packet;
-            get_sensor_data();
-            packet.value=sensor_data[0]; packet.timing=sensor_timing; packet.epoch=s_epoch;
-            if(xQueueSend(s_sample_queue,&packet,0)!=pdPASS) s_sample_drops++;
-        }
-        TickType_t period=pdMS_TO_TICKS(sensor_timing.rate_hz==20 ? 50 : 10);
+            /* 停采、应用配置或算法控制改变 epoch 后，旧转换结果不得跨版本入队。 */
+            if(acq.phase!=SENSOR_ACQ_IDLE && acquisition_epoch!=s_epoch)
+                Sensor_AcquisitionCancel(&acq);
+            if(acq.phase==SENSOR_ACQ_IDLE) {
+                acquisition_epoch=s_epoch;
+                acquisition_started=plat_time_us();
+            }
+            SensorAcquisitionResult result=Sensor_AcquisitionStep(&acq);
+            if(result==SENSOR_ACQ_COMPLETE) {
+                SamplePacket_t packet={.value=acq.sample,.timing=acq.timing,.epoch=acquisition_epoch};
+                sensor_data[0]=acq.sample; sensor_timing=acq.timing;
+                uint32_t elapsed=plat_time_us()-acquisition_started;
+                s_perf.acquired++; s_perf.acquisition_us=elapsed;
+                if(elapsed>s_perf.acquisition_max_us) s_perf.acquisition_max_us=elapsed;
+                if(elapsed>Sensor_AcquisitionPeriodMs()*1000U) s_perf.acquisition_overruns++;
+                if(xQueueSend(s_sample_queue,&packet,0)!=pdPASS) s_sample_drops++;
+            } else if(result==SENSOR_ACQ_PENDING) {
+                pending=1; wait_ms=Sensor_AcquisitionWaitMs(&acq);
+            }
+        } else Sensor_AcquisitionCancel(&acq);
+        TickType_t period=pdMS_TO_TICKS(Sensor_AcquisitionPeriodMs());
         xSemaphoreGive(s_sensor_lock);
-        vTaskDelayUntil(&wake,period);
+        /* 等待转换和下一次就绪查询时不持锁，不在采集函数内部延时或循环。 */
+        if(pending) {
+            if(wait_ms) vTaskDelay(pdMS_TO_TICKS(wait_ms));
+            continue;
+        }
+        /* 配置保存或总线超时后重新建立节拍，避免补跑大量过期采样周期。 */
+        if(xTaskDelayUntil(&wake,period)==pdFALSE) {
+            wake=xTaskGetTickCount();
+            s_perf.late_wakes++;
+        }
     }
 }
 static void task_processing(void *param)
@@ -178,6 +216,7 @@ static void task_processing(void *param)
         if(xQueueReceive(s_sample_queue,&packet,SERVICE_WAIT)!=pdPASS) continue;
         sensor_lock();
         if(packet.epoch==s_epoch && SENSOR_Run[0]) {
+            uint32_t start=plat_time_us();
             Sensor_ProcessSample(&packet.value,&packet.timing);
             msg.type=TX_MSG_DATA;
             int len=format_processed_sensor_data(0,msg.text,sizeof(msg.text));
@@ -185,17 +224,36 @@ static void task_processing(void *param)
             if(len>0 && xQueueSend(s_tx_queue,&msg,0)!=pdPASS) s_output_drops++;
             AlgoTrace_t trace;
             if(Sensor_TakeTrace(&trace)) xQueueOverwrite(s_trace_queue,&trace);
+            uint32_t elapsed=plat_time_us()-start;
+            s_perf.processed++; s_perf.processing_us=elapsed;
+            if(elapsed>s_perf.processing_max_us) s_perf.processing_max_us=elapsed;
         } else s_sample_drops++;
         xSemaphoreGive(s_sensor_lock);
     }
 }
 static void command_response(const char *response)
 {
-    TxMessage_t msg={.type=TX_MSG_RESPONSE};
+    /* T_CMD 独占聚合缓冲，将 GETCFG 的多次格式化输出合为一条队列消息。
+     * T_TX 一次发送完整 CFG_BEGIN/JSON/CFG_END，期间不会穿插采样或日志。 */
+    static TxMessage_t msg={.type=TX_MSG_RESPONSE};
+    static size_t used;
+    static uint8_t config_frame,discard_frame;
+    if(discard_frame) {
+        if(strstr(response,"CFG_END\r\n")) discard_frame=0;
+        return;
+    }
     size_t n=strlen(response);
-    if(n>=sizeof(msg.text)) n=sizeof(msg.text)-1;
-    memcpy(msg.text,response,n); msg.text[n]=0;
+    if(!used && !strcmp(response,"CFG_BEGIN\r\n")) config_frame=1;
+    if(n>=sizeof(msg.text)-used) {
+        discard_frame=config_frame && !strstr(response,"CFG_END\r\n");
+        used=0; config_frame=0;
+        strcpy(msg.text,"Error: response frame too long\r\n");
+    } else {
+        memcpy(msg.text+used,response,n+1U); used+=n;
+        if(config_frame && !strstr(msg.text,"\r\nCFG_END\r\n")) return;
+    }
     while(xQueueSend(s_tx_queue,&msg,SERVICE_WAIT)!=pdPASS) rtos_heartbeat_current();
+    used=0; config_frame=0;
 }
 static void task_command(void *param)
 {
@@ -203,12 +261,16 @@ static void task_command(void *param)
     CommandHandler_SetResponseCallback(command_response);
     for(;;) {
         rtos_heartbeat_current();
-        sensor_lock();
-        if(CommandHandler_Process()==2) {
-            s_epoch++; s_sample_drops+=uxQueueMessagesWaiting(s_sample_queue); xQueueReset(s_sample_queue);
-            xQueueReset(s_trace_queue);
+        /* 先在锁外切出一条完整命令，空轮询不再争用采集锁。
+         * 每轮最多处理 8 条，既吸收突发命令，也给其他任务运行机会。 */
+        for(unsigned batch=0;batch<8 && Serial_GetCommandFlag();batch++) {
+            sensor_lock();
+            if(CommandHandler_ProcessReady(Serial_GetCommandBuffer())==2) {
+                s_epoch++; s_sample_drops+=uxQueueMessagesWaiting(s_sample_queue); xQueueReset(s_sample_queue);
+                xQueueReset(s_trace_queue);
+            }
+            xSemaphoreGive(s_sensor_lock);
         }
-        xSemaphoreGive(s_sensor_lock);
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
@@ -225,7 +287,7 @@ static void task_transmit(void *param)
                 if(Sensor_FormatTrace(&trace,i,msg.text,sizeof(msg.text))>0) Serial_SendString(msg.text);
             }
         }
-        /* Blocking HAL TX can otherwise monopolize CPU under output overload. */
+        /* 持续输出时仍为低优先级日志任务保留运行机会。 */
         vTaskDelay(pdMS_TO_TICKS(1));
     }
 }
@@ -250,16 +312,16 @@ void rtos_main(void)
        !s_log_queue || !s_heartbeats) plat_sys_reset();
 
     /* xTaskCreate 参数：入口、名称、栈深度、入口参数、优先级、输出任务句柄。
-     * 栈深度单位为 StackType_t，本平台每单位 4 字节：768=3 KiB，
-     * 512=2 KiB，384=1.5 KiB。数字越大优先级越高；NULL 表示无入口参数。
+     * 栈深度单位为 StackType_t，本平台每单位 4 字节。
+     * 处理及发送任务容纳完整协议帧；数字越大优先级越高，NULL 表示无入口参数。
      * T_ACQ 采集(5)，T_PROC 算法处理(4)，T_CMD 命令处理(3)，
      * T_TX 串口发送(4)，T_LOG 日志转发(1)，T_SUP 心跳监督(6)。
      * 此时调度器尚未启动；任一任务创建失败即复位。 */
     if(xTaskCreate(task_acquisition,"T_ACQ",768,NULL,5,&s_acq_task)!=pdPASS ||
-       xTaskCreate(task_processing,"T_PROC",768,NULL,4,&s_proc_task)!=pdPASS ||
+       xTaskCreate(task_processing,"T_PROC",1024,NULL,4,&s_proc_task)!=pdPASS ||
        xTaskCreate(task_command,"T_CMD",768,NULL,3,&s_cmd_task)!=pdPASS ||
-       xTaskCreate(task_transmit,"T_TX",768,NULL,4,&s_tx_task)!=pdPASS ||
-       xTaskCreate(task_log,"T_LOG",512,NULL,1,&s_log_task)!=pdPASS ||
+       xTaskCreate(task_transmit,"T_TX",1024,NULL,4,&s_tx_task)!=pdPASS ||
+       xTaskCreate(task_log,"T_LOG",768,NULL,1,&s_log_task)!=pdPASS ||
        xTaskCreate(task_supervisor,"T_SUP",384,NULL,6,&s_sup_task)!=pdPASS) plat_sys_reset();
     /* 注册标定执行回调：运行期命令请求交由采集任务执行，避免争用传感器。 */
     Sensor_SetCalibrationExecutor(calibration_executor);

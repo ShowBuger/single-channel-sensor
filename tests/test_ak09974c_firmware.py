@@ -166,6 +166,7 @@ class Firmware:
         u.mem_map(0x08000000, 0x40000)
         u.mem_write(0x08000000, binary)
         u.mem_map(0x20000000, 0x20000)
+        u.mem_map(0x24000000, 0x10000)  # DMA 独占 AXI SRAM 缓冲
         u.mem_map(0x40000000, 0x30000)
         u.mem_map(0x48000000, 0x2000)
         u.mem_map(0xE0000000, 0x100000)
@@ -211,7 +212,8 @@ class Firmware:
 
     def call(self, name, *args):
         u, stop = self.u, 0x0803FFF0
-        u.reg_write(UC_ARM_REG_SP, 0x2000F000)
+        # 扩大协议队列后堆区超过原测试栈位置，将调用栈移到 DTCM 顶部。
+        u.reg_write(UC_ARM_REG_SP, 0x2001F000)
         u.reg_write(UC_ARM_REG_LR, stop | 1)
         for r, v in zip([UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3], args):
             u.reg_write(r, v)
