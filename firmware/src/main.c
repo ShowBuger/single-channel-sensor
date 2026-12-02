@@ -63,7 +63,9 @@ int main(void)
     LOG_I("SYS", "Reset flags=0x%08lX IWDG=%u", (unsigned long)plat_reset_flags(),
           (unsigned)plat_reset_was_watchdog());
     IWDG_Feed();        /* 初始化耗时较长，喂一次防止在此处复位 */
-    sensor_start();     /* 内含扫描、配置应用和校准 */
+    I2C_ScanDevices(0); /* 初始化传感器前打印总线上实际应答的地址 */
+    IWDG_Feed();
+    sensor_start();     /* 内含指定地址探测、配置应用和校准 */
 
 #ifdef USE_FREERTOS
     /* P3: Start FreeRTOS scheduler (does not return) */
