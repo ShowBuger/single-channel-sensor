@@ -155,8 +155,9 @@ uint8_t I2C_DevicePresent(uint8_t idx, uint8_t addr)
 void I2C_ScanDevices(uint8_t idx)
 {
     uint8_t addr, found = 0;
-    LOG_I("I2C", "Scanning I2C bus...");
-    for (addr = 0x00; addr < 0x80; addr++)
+    LOG_I("I2C", "Scanning I2C bus (7-bit 0x08-0x77)...");
+    /* 跳过通用呼叫和其他保留地址，只探测普通从机地址。 */
+    for (addr = 0x08; addr <= 0x77; addr++)
     {
         if (I2C_DevicePresent(idx, addr) == 0)
         {
