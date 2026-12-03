@@ -138,7 +138,7 @@ _Static_assert(offsetof(Config_TypeDef, checksum) + 4 == sizeof(Config_TypeDef),
 
 /* Default values - AK09974C */
 #define CONFIG_DEFAULT_AK_DRIVE         1U     /* 低噪声驱动：2.9ms，噪声XY 5.3µTrms */
-#define CONFIG_DEFAULT_AK_RANGE         1U     /* 宽量程 XY ±78mT、Z ±200mT，6.1µT/LSB */
+#define CONFIG_DEFAULT_AK_RANGE         0U     /* 常规量程 XYZ ±36mT，1.1µT/LSB */
 #define CONFIG_DEFAULT_AK_OP_MODE       CONFIG_AK_OPMODE_CONTINUOUS
 #define CONFIG_DEFAULT_AK_MCYC          10U    /* 5ms周期 = 200Hz */
 

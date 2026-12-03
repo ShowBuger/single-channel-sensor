@@ -432,7 +432,7 @@ class FirmwareIntegrationTests(unittest.TestCase):
         self.assertIn('CALIB version=1 samples=300 attempts=300' if V2_ONLY else 'CALIB version=1 samples=100 attempts=100',status)
         self.assertIn('temp_valid=0',status)
         for got, raw in zip(f.floats(f.sym['sensor_calibration'],3),(100,-200,300)):
-            self.assertAlmostEqual(got,raw*6.1,places=3)
+            self.assertAlmostEqual(got,raw*1.1,places=3)
         record=bytes(f.u.mem_read(f.sym['sensor_calibration'],68))
         meta=bytes(f.u.mem_read(f.sym['sensor_calibration_metadata'],32))
         checksum=2166136261
