@@ -2,8 +2,10 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {spawn}=require('node:child_process');
 const path=require('node:path');
+const fs=require('node:fs');
 test('Windows backend serves offline UI, lists ports, rejects unauthorized and invalid requests', {skip:process.platform!=='win32',timeout:15000},async()=>{
-  const server=spawn(path.resolve(__dirname,'../FIELD.exe'),['--no-browser','--port=0'],{windowsHide:true});
+  const pending=path.resolve(__dirname,'../FIELD.pending.exe');
+  const server=spawn(process.env.FIELD_BRIDGE_EXE||(fs.existsSync(pending)?pending:path.resolve(__dirname,'../FIELD.exe')),['--no-browser','--port=0'],{windowsHide:true});
   try{
     const origin=await new Promise((resolve,reject)=>{server.stdout.on('data',chunk=>{const m=chunk.toString().match(/http:\/\/127\.0\.0\.1:\d+/);if(m)resolve(m[0]);});server.on('error',reject);server.on('exit',code=>reject(new Error('Server exited '+code)));});
     const page=await fetch(origin);assert.equal(page.status,200);assert.match(await page.text(),/FIELD/);assert.match(page.headers.get('content-security-policy'),/connect-src 'self'/);

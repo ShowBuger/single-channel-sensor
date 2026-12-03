@@ -132,9 +132,9 @@ class SerialClient{
   }
   handleLine(line){if(this.settling)return;const event=parseLine(line);event.raw=line;this.emit('line',event);if(event.kind==='sample'){if(event.channel===0&&event.valid!==false)this.emit('sample',event.values);if(event.valid===false)this.emit('sample-invalid',event);}else if(event.kind==='invalid')this.emit('warning',localize('丢弃格式无效的采样行：','Discarded malformed sample: ')+event.line);if(event.line==='System_Reset'&&this.pending){this.pending.reject(new Error(localize('设备在命令执行期间重启，请重新连接。','Device restarted during a command. Please reconnect.')));void this.disconnect(localize('设备已重启','Device restarted'));return;}this.pending?.accept(event);}
   transaction(fn){const generation=this.generation;const result=this.queue.then(()=>{if(!this.connected||this.generation!==generation)throw new Error(localize('串口未连接或连接已改变。','Serial port is not connected or the session changed.'));return fn();});this.queue=result.catch(()=>{});return result;}
-  async request(command,match,timeout=this.timeout){
+  async request(command,match,timeout=this.timeout,{disconnectOnTimeout=true}={}){
     if(!this.connected)throw new Error(localize('串口未连接。','Serial port is not connected.'));if(command.length>62||/[\r\n]/.test(command))throw new Error(localize('无效的串口命令。','Invalid serial command.'));
-    let settle;const answer=new Promise((resolve,reject)=>{let timer,received=0,lastReply='';const finish=(error,value)=>{if(this.pending!==pending)return;clearTimeout(timer);this.pending=null;error?reject(error):resolve(value);};const pending={reject:error=>finish(error),accept:event=>{received++;if(event.kind!=='sample')lastReply=event.line.slice(0,120);try{const result=match(event);if(result!==undefined)finish(null,result);}catch(error){finish(error);}}};this.pending=pending;settle=pending;timer=setTimeout(()=>{const diagnostic=lastReply?localize(`最后回复：${lastReply}`,`Last reply: ${lastReply}`):received?localize('收到采样数据，但未收到命令确认。','Samples received, but no command acknowledgement.'):localize('等待期间未收到完整串口数据，请检查端口、波特率及设备状态。','No complete serial data received. Check the port, baud rate and device state.');const reason=localize(`命令超时：${command}（${timeout/1000} 秒）。${diagnostic} 连接已关闭，请重新连接。`,`Command timed out: ${command}(${timeout/1000} seconds). ${diagnostic} Connection closed. Please reconnect.`);finish(new Error(reason));void this.disconnect(reason);},timeout);});
+    let settle;const answer=new Promise((resolve,reject)=>{let timer,received=0,lastReply='';const finish=(error,value)=>{if(this.pending!==pending)return;clearTimeout(timer);this.pending=null;error?reject(error):resolve(value);};const pending={reject:error=>finish(error),accept:event=>{received++;if(event.kind!=='sample')lastReply=event.line.slice(0,120);try{const result=match(event);if(result!==undefined)finish(null,result);}catch(error){finish(error);}}};this.pending=pending;settle=pending;timer=setTimeout(()=>{const diagnostic=lastReply?localize(`最后回复：${lastReply}`,`Last reply: ${lastReply}`):received?localize('收到采样数据，但未收到命令确认。','Samples received, but no command acknowledgement.'):localize('等待期间未收到完整串口数据，请检查端口、波特率及设备状态。','No complete serial data received. Check the port, baud rate and device state.');const suffix=disconnectOnTimeout?localize('连接已关闭，请重新连接。','Connection closed. Please reconnect.'):localize('串口连接已保留，命令未确认。','Serial connection retained; command is unconfirmed.');const reason=localize(`命令超时：${command}（${timeout/1000} 秒）。${diagnostic} ${suffix}`,`Command timed out: ${command} (${timeout/1000} seconds). ${diagnostic} ${suffix}`);const error=new Error(reason);error.code='COMMAND_TIMEOUT';finish(error);if(disconnectOnTimeout)void this.disconnect(reason);},timeout);});
     // Register the matcher before writing: a fast device can reply immediately.
     answer.catch(()=>{});
     this.emit('tx',command);
@@ -167,15 +167,28 @@ class SerialClient{
   }
   readFullConfig(){return this.transaction(()=>this.readFullConfigDirect());}
   // ML VERSION -> {proto, fw, board, mcu, sensors, ...}; null on firmware that predates it (proto 1).
-  readVersion(){return this.transaction(()=>this.request('ML VERSION',e=>{
+  readVersion({allowTimeout=false}={}){return this.transaction(async()=>{try{return await this.request('ML VERSION',e=>{
     if(/^VERSION /.test(e.line))return Object.fromEntries(e.line.split(/\s+/).slice(1).map(kv=>kv.split('=')).filter(p=>p.length===2&&p[0]));
     if(/^Unknown(?: command)?:/.test(e.line))return null;
-  }));}
-  resetImport({allowUnsupported=false}={}){return this.transaction(()=>this.request('ML IMPORT_CANCEL',e=>{
-    if(e.line==='IMPORT_CANCELLED')return true;
-    if(/^Unknown(?: command)?:/.test(e.line)){if(allowUnsupported)return false;throw new Error(localize('当前固件不支持配置导入，请更新固件。','The firmware does not support configuration import. Update the firmware.'));}
-    if(/^IMPORT_ERROR:|^Error:/.test(e.line))throw new Error(e.line);
-  }));}
+  },this.timeout,{disconnectOnTimeout:!allowTimeout});}catch(error){
+    if(!allowTimeout||error.code!=='COMMAND_TIMEOUT')throw error;
+    this.emit('warning',error.message);return null;
+  }});}
+  resetImport({allowUnsupported=false,allowTimeout=false}={}){return this.transaction(async()=>{
+    // 连接探测可重试一次幂等的取消命令；正式配置操作仍要求严格确认。
+    for(let attempt=0;attempt<(allowTimeout?2:1);attempt++){
+      try{return await this.request('ML IMPORT_CANCEL',e=>{
+        if(e.line==='IMPORT_CANCELLED')return true;
+        if(/^Unknown(?: command)?:/.test(e.line)){if(allowUnsupported)return false;throw new Error(localize('当前固件不支持配置导入，请更新固件。','The firmware does not support configuration import. Update the firmware.'));}
+        if(/^IMPORT_ERROR:|^Error:/.test(e.line))throw new Error(e.line);
+      },this.timeout,{disconnectOnTimeout:!allowTimeout});}
+      catch(error){
+        if(!allowTimeout||error.code!=='COMMAND_TIMEOUT')throw error;
+        if(attempt===0)this.emit('warning',localize('连接初始化未收到确认，正在重试一次；采样连接保持打开。','Connection initialization was not acknowledged; retrying once while keeping the sampling connection open.'));
+        else{this.emit('warning',error.message);return null;}
+      }
+    }
+  });}
   async readLogLevelDirect(){return this.request('ML LOGLEVEL',e=>{const m=/^LogLevel=([0-4])(?:\s|$)/.exec(e.line);if(m)return Number(m[1]);if(/^Unknown|^Error:/.test(e.line))throw new Error(e.line);});}
   readLogLevel(){return this.transaction(()=>this.readLogLevelDirect());}
   writeConfig(input){const config=validateConfig(input);return this.transaction(async()=>{

@@ -15,6 +15,7 @@ using System.Web.Script.Serialization;
 
 internal static class FieldBridge {
     static readonly object Gate = new object();
+    static readonly object ReadGate = new object();
     static readonly Queue<byte> Received = new Queue<byte>();
     static readonly AutoResetEvent DataReady = new AutoResetEvent(false);
     static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
@@ -22,6 +23,8 @@ internal static class FieldBridge {
     static readonly string Key = RandomKey();
     static SerialPort serial;
     static string connection = "", lastError = "";
+    static long readSequence;
+    static object readReply;
     static DateTime lastPoll = DateTime.UtcNow;
     static volatile bool alive = true;
 #if !FIELD_RELEASE
@@ -77,7 +80,7 @@ internal static class FieldBridge {
             if(!new[]{9600,57600,115200,230400,460800,921600}.Contains(baud)) throw new ArgumentException("不支持的波特率。");
             var candidate = new SerialPort(port,baud,Parity.None,8,StopBits.One) { Handshake=Handshake.None,ReadTimeout=250,WriteTimeout=2000,ReadBufferSize=65536,DtrEnable=false,RtsEnable=false };
             try { candidate.Open(); } catch { candidate.Dispose(); throw; }
-            serial=candidate; connection=Guid.NewGuid().ToString("N");lastError="";lastPoll=DateTime.UtcNow;Received.Clear();
+            serial=candidate; connection=Guid.NewGuid().ToString("N");lastError="";lastPoll=DateTime.UtcNow;Received.Clear();readSequence=0;readReply=null;
             new Thread(()=>ReadSerial(candidate)) { IsBackground=true }.Start();
             return new { connection=connection, port=port, baudRate=baud };
         }
@@ -97,10 +100,24 @@ internal static class FieldBridge {
         lock(Gate) { var old=serial;serial=null;if(error!=null)lastError=error;try { if(old!=null)old.Dispose(); } catch { } DataReady.Set(); }
     }
     static void CheckConnection(string id) { if(string.IsNullOrEmpty(id)||id!=connection) throw new InvalidOperationException("串口会话已改变，请重新连接。"); }
-    static object Read(string id) {
-        lock(Gate) { CheckConnection(id);lastPoll=DateTime.UtcNow; }
-        DataReady.WaitOne(250);
-        lock(Gate) { CheckConnection(id);var bytes=Received.ToArray();Received.Clear();return new { data=Convert.ToBase64String(bytes), connected=serial!=null,error=lastError }; }
+    static object Read(string id, long sequence = 0) {
+        lock(ReadGate) {
+            lock(Gate) {
+                CheckConnection(id);lastPoll=DateTime.UtcNow;
+                // 重试返回同一批数据，避免 HTTP 响应丢失后跳过已出队的串口字节。
+                if(sequence>0 && sequence==readSequence && readReply!=null)return readReply;
+                if(sequence<0 || (sequence>0 && sequence!=readSequence+1))throw new ArgumentException("无效的读取序号。");
+            }
+            DataReady.WaitOne(250);
+            // 合并 20ms 内的数据，避免每个串口小包触发一次 HTTP 请求。
+            Thread.Sleep(20);
+            lock(Gate) {
+                CheckConnection(id);var bytes=Received.ToArray();Received.Clear();
+                var reply=new { data=Convert.ToBase64String(bytes), connected=serial!=null,error=lastError };
+                if(sequence>0) { readSequence=sequence;readReply=reply; }
+                return reply;
+            }
+        }
     }
     static void Write(string id,string command) {
         // Only the existing firmware protocol is accepted; each request is one line.
@@ -126,46 +143,63 @@ internal static class FieldBridge {
 #if !FIELD_RELEASE
     static void Handle(TcpClient client) {
         using(client) {
-            client.ReceiveTimeout=5000;client.SendTimeout=5000;
+            client.ReceiveTimeout=15000;client.SendTimeout=5000;client.NoDelay=true;
             try { using(var stream=client.GetStream()) {
-                // Small HTTP/1.1 subset: bounded headers + Content-Length; close each response.
-                var header=new List<byte>();int value;
-                while((value=stream.ReadByte())!=-1) { header.Add((byte)value);int n=header.Count;if(n>16384)throw new ArgumentException("Request headers too large");if(n>=4&&header[n-4]==13&&header[n-3]==10&&header[n-2]==13&&header[n-1]==10)break; }
-                var lines=Encoding.ASCII.GetString(header.ToArray()).Split(new[]{"\r\n"},StringSplitOptions.None);
-                var first=lines[0].Split(' ');if(first.Length!=3)return;
-                string method=first[0],path=first[1].Split('?')[0];
-                var headers=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-                foreach(var line in lines.Skip(1)) { int colon=line.IndexOf(':');if(colon>0)headers[line.Substring(0,colon)]=line.Substring(colon+1).Trim(); }
-                string host,origin,site;
-                if(!headers.TryGetValue("Host",out host)||host!="127.0.0.1:"+httpPort) { Reply(stream,403,new{error="Invalid host"});return; }
-                if((headers.TryGetValue("Origin",out origin)&&origin!=Origin)||(headers.TryGetValue("Sec-Fetch-Site",out site)&&site=="cross-site")) { Reply(stream,403,new{error="Cross-origin access denied"});return; }
-                if(path.StartsWith("/api/")) {
-                    if(path=="/api/session"&&method=="GET") { Reply(stream,200,new{token=Key,version="1.0",transport="windows-serial"});return; }
-                    string auth;if(!headers.TryGetValue("X-Field-Key",out auth)||auth!=Key) { Reply(stream,403,new{error="Invalid session token"});return; }
-                    int length=0;string len;if(headers.ContainsKey("Transfer-Encoding")||(headers.TryGetValue("Content-Length",out len)&&(!int.TryParse(len,out length)||length<0||length>16384))) { Reply(stream,400,new{error="Invalid request body"});return; }
-                    var body=new byte[length];int count=0;while(count<length) { int n=stream.Read(body,count,length-count);if(n==0)throw new IOException("Incomplete body");count+=n; }
-                    var data=length>0?Decode(Encoding.UTF8.GetString(body)):null;string id;headers.TryGetValue("X-Field-Connection",out id);
-                    try {
-                        if(path=="/api/ports"&&method=="GET")Reply(stream,200,new{ports=Ports()});
-                        else if(path=="/api/connect"&&method=="POST")Reply(stream,200,Connect(Value(data,"port"),int.Parse(Value(data,"baudRate"))));
-                        else if(path=="/api/read"&&method=="GET")Reply(stream,200,Read(id));
-                        else if(path=="/api/write"&&method=="POST") { Write(id,Value(data,"command"));Reply(stream,200,new{ok=true}); }
-                        else if(path=="/api/disconnect"&&method=="POST") { lock(Gate) { CheckConnection(id);Disconnect(""); }Reply(stream,200,new{ok=true}); }
-                        else Reply(stream,404,new{error="Endpoint not found"});
-                    } catch(UnauthorizedAccessException) { Reply(stream,409,new{error="串口被其他程序占用或访问被拒绝，请先关闭原上位机。"}); }
-                    catch(Exception e) { Reply(stream,400,new{error=e.Message}); }
-                    return;
-                }
-                if(method!="GET") { Reply(stream,405,new{error="Method not allowed"});return; }
-                string file=path=="/"?"index.html":path.TrimStart('/');
-                if(!new[]{"index.html","app.js","core.js","bridge-client.js","import-ui.js","i18n.js","algorithm.html","algorithm.js","algorithm-model.js","algorithm.css"}.Contains(file)) { Reply(stream,404,new{error="File not found"});return; }
-                var bytes=File.ReadAllBytes(Path.Combine(Root,file));Respond(stream,200,file.EndsWith(".js")?"text/javascript; charset=utf-8":file.EndsWith(".css")?"text/css; charset=utf-8":"text/html; charset=utf-8",bytes);
-            } } catch { /* A closed browser socket must not stop the listener. */ }
+                // 同一 TCP 连接顺序处理多个请求，避免高频读取耗尽临时端口。
+                while(alive && HandleRequest(stream)) { }
+            } } catch { /* 浏览器关闭或空闲连接超时不影响监听服务。 */ }
         }
     }
-    static void Reply(Stream stream,int code,object data) { Respond(stream,code,"application/json; charset=utf-8",Encoding.UTF8.GetBytes(Encode(data))); }
-    static void Respond(Stream stream,int code,string type,byte[] bytes) {
-        string headers="HTTP/1.1 "+code+" "+(code==200?"OK":"Error")+"\r\nContent-Type: "+type+"\r\nContent-Length: "+bytes.Length+"\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n";
+    static bool HandleRequest(Stream stream) {
+        var header=new List<byte>();int value;
+        while((value=stream.ReadByte())!=-1) { header.Add((byte)value);int n=header.Count;if(n>16384)throw new ArgumentException("Request headers too large");if(n>=4&&header[n-4]==13&&header[n-3]==10&&header[n-2]==13&&header[n-1]==10)break; }
+        if(value==-1)return false;
+        var lines=Encoding.ASCII.GetString(header.ToArray()).Split(new[]{"\r\n"},StringSplitOptions.None);
+        var first=lines[0].Split(' ');if(first.Length!=3 || (first[2]!="HTTP/1.1" && first[2]!="HTTP/1.0"))return false;
+        string method=first[0],path=first[1].Split('?')[0];
+        var headers=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var line in lines.Skip(1)) {
+            if(line.Length==0)continue;
+            int colon=line.IndexOf(':');
+            if(colon<=0 || headers.ContainsKey(line.Substring(0,colon))) { Reply(stream,400,new{error="Invalid request headers"});return false; }
+            headers.Add(line.Substring(0,colon),line.Substring(colon+1).Trim());
+        }
+        string host,origin,site,connectionHeader;
+        bool keepAlive=first[2]=="HTTP/1.1" && (!headers.TryGetValue("Connection",out connectionHeader)||!connectionHeader.Split(',').Any(x=>x.Trim().Equals("close",StringComparison.OrdinalIgnoreCase)));
+        if(!headers.TryGetValue("Host",out host)||host!="127.0.0.1:"+httpPort) { Reply(stream,403,new{error="Invalid host"});return false; }
+        if((headers.TryGetValue("Origin",out origin)&&origin!=Origin)||(headers.TryGetValue("Sec-Fetch-Site",out site)&&site=="cross-site")) { Reply(stream,403,new{error="Cross-origin access denied"});return false; }
+        // 所有路由都完整消费请求体；长度不明确时关闭连接，防止后续请求错位。
+        int length=0;string len;
+        if(headers.ContainsKey("Transfer-Encoding")||(headers.TryGetValue("Content-Length",out len)&&(!int.TryParse(len,out length)||length<0||length>16384))) { Reply(stream,400,new{error="Invalid request body"});return false; }
+        var body=new byte[length];int count=0;while(count<length) { int n=stream.Read(body,count,length-count);if(n==0)throw new IOException("Incomplete body");count+=n; }
+        if(path.StartsWith("/api/")) {
+            if(path=="/api/session"&&method=="GET") { Reply(stream,200,new{token=Key,version="1.1",transport="windows-serial"},keepAlive);return keepAlive; }
+            string auth;if(!headers.TryGetValue("X-Field-Key",out auth)||auth!=Key) { Reply(stream,403,new{error="Invalid session token"});return false; }
+            var data=length>0?Decode(Encoding.UTF8.GetString(body)):null;string id;headers.TryGetValue("X-Field-Connection",out id);
+            try {
+                if(path=="/api/ports"&&method=="GET")Reply(stream,200,new{ports=Ports()},keepAlive);
+                else if(path=="/api/connect"&&method=="POST")Reply(stream,200,Connect(Value(data,"port"),int.Parse(Value(data,"baudRate"))),keepAlive);
+                else if(path=="/api/read"&&method=="GET") {
+                    string seqText;long sequence=0;
+                    if(headers.TryGetValue("X-Field-Read",out seqText) && (!long.TryParse(seqText,out sequence)||sequence<=0))throw new ArgumentException("无效的读取序号。");
+                    Reply(stream,200,Read(id,sequence),keepAlive);
+                }
+                else if(path=="/api/write"&&method=="POST") { Write(id,Value(data,"command"));Reply(stream,200,new{ok=true},keepAlive); }
+                else if(path=="/api/disconnect"&&method=="POST") { lock(Gate) { CheckConnection(id);Disconnect(""); }Reply(stream,200,new{ok=true},keepAlive); }
+                else Reply(stream,404,new{error="Endpoint not found"},keepAlive);
+            } catch(UnauthorizedAccessException) { Reply(stream,409,new{error="串口被其他程序占用或访问被拒绝，请先关闭原上位机。"},keepAlive); }
+            catch(Exception e) { Reply(stream,400,new{error=e.Message},keepAlive); }
+            return keepAlive;
+        }
+        if(method!="GET") { Reply(stream,405,new{error="Method not allowed"},keepAlive);return keepAlive; }
+        string file=path=="/"?"index.html":path.TrimStart('/');
+        if(!new[]{"index.html","app.js","core.js","bridge-client.js","import-ui.js","i18n.js","algorithm.html","algorithm.js","algorithm-model.js","algorithm.css"}.Contains(file)) { Reply(stream,404,new{error="File not found"},keepAlive);return keepAlive; }
+        var bytes=File.ReadAllBytes(Path.Combine(Root,file));Respond(stream,200,file.EndsWith(".js")?"text/javascript; charset=utf-8":file.EndsWith(".css")?"text/css; charset=utf-8":"text/html; charset=utf-8",bytes,keepAlive);
+        return keepAlive;
+    }
+    static void Reply(Stream stream,int code,object data,bool keepAlive=false) { Respond(stream,code,"application/json; charset=utf-8",Encoding.UTF8.GetBytes(Encode(data)),keepAlive); }
+    static void Respond(Stream stream,int code,string type,byte[] bytes,bool keepAlive=false) {
+        string headers="HTTP/1.1 "+code+" "+(code==200?"OK":"Error")+"\r\nContent-Type: "+type+"\r\nContent-Length: "+bytes.Length+"\r\nConnection: "+(keepAlive?"keep-alive\r\nKeep-Alive: timeout=15":"close")+"\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'\r\n\r\n";
         var head=Encoding.ASCII.GetBytes(headers);stream.Write(head,0,head.Length);stream.Write(bytes,0,bytes.Length);
     }
 #endif
