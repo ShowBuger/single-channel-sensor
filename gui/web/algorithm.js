@@ -1,7 +1,7 @@
 (function(){
 'use strict';
 const M=AlgorithmModel,$=id=>document.getElementById(id),colors=['#247a65','#c18c45'];
-const frames=new M.Frames(300);let state=null,selected=4,demo=false,paused=false,busy=false,supported=false;
+const frames=new M.Frames(300);let state=null,selected=4,demo=false,paused=false,busy=false,supported=false,calibrating=false;
 let latest=null,displayed=null,lastFrame=0,demoTimer=null,demoSeq=0,axis=0,api,device,local=false;
 const fmt=v=>Number.isFinite(v)?v.toFixed(3):'—';
 function stageInfo(id){
@@ -20,6 +20,9 @@ function controls(){
   $('connect').textContent=connected?'断开设备':'连接设备';$('connect').disabled=busy;
   $('port').disabled=connected||busy;$('refresh').disabled=connected||busy;
   for(const id of ['start','stop','sync'])$(id).disabled=busy||!connected||!supported;
+  $('calibrate').disabled=busy||!connected||!supported||!state?.running;
+  $('calibrate').textContent=calibrating?'标定中…':'重新标定';
+  $('calibrate').title=state?.running?'重新采集标定数据，请保持传感器无载静止':'请先开始采集；标定时保持传感器无载静止';
   $('demo').disabled=busy||connected;$('demo').textContent=demo?'退出演示':'体验演示';
   $('connectionDot').classList.toggle('connected',connected);
   $('sourceBadge').className='source-badge'+(demo?' demo':connected&&supported?' live':'');
@@ -155,6 +158,17 @@ async function initialize(){
   $('sync').onclick=()=>void operation(async()=>{await readState();announce('已读取设备节点状态。');});
   $('start').onclick=()=>void operation(async()=>{await device.start();await readState();reset();announce('标定完成，正在采集真实节点数据。');});
   $('stop').onclick=()=>void operation(async()=>{await device.stop();await readState();announce('采集已停止，保留当前曲线。');});
+  $('calibrate').onclick=()=>void operation(async()=>{
+    calibrating=true;controls();reset();
+    announce('正在重新标定，请保持传感器无载静止，等待设备确认完成…');
+    try{
+      await device.calibrate();await readState();reset();
+      announce('重新标定完成，已更新零偏与噪声参数，清空滤波历史与当前曲线。');
+    }catch(error){
+      try{await readState();}catch{}
+      reset();throw new Error('重新标定未完成：'+error.message);
+    }finally{calibrating=false;}
+  });
 }
 $('demo').onclick=()=>{if(!busy&&!device?.connected)setDemo(!demo);};
 $('axis').onchange=()=>{axis=Number($('axis').value);draw();};

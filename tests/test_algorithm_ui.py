@@ -35,6 +35,7 @@ class AlgorithmUI(unittest.TestCase):
         page.on('pageerror',lambda error:errors.append(str(error)))
         page.goto(self.origin+'/algorithm.html?demo=1')
         page.get_by_text('演示数据',exact=False).wait_for()
+        self.assertTrue(page.locator('#calibrate').is_disabled())
         page.wait_for_function("() => document.getElementById('actual0').firstChild.textContent !== '—'")
         self.assertEqual(page.locator('.node').count(),10)
         page.get_by_role('switch',name='启用 S4 背景补偿',exact=True).uncheck()
@@ -65,8 +66,10 @@ class AlgorithmUI(unittest.TestCase):
         page.on('pageerror',lambda error:print('Browser error:',error))
         pending=[];sent=[];state={'profile':1,'flags':255,'bypass':0,'calibrated':1,'trace':0,'running':1,'v2_only':1}
         seq=0
+        calibration_due=None
+        calibration_fail=False
         def endpoint(route):
-            nonlocal seq
+            nonlocal seq,calibration_due
             op=route.request.url.split('/api/')[-1]
             result={}
             if op=='session':result={'token':'test','transport':'windows-serial'}
@@ -85,9 +88,16 @@ class AlgorithmUI(unittest.TestCase):
                     pending.append(f'NODE s={node} enabled={enabled}')
                 elif command=='ML STOP':state['running']=0;pending.append('Stopped')
                 elif command=='ML START':state['running']=1;pending.append('Sensor started successfully')
+                elif command=='ML CALIB':
+                    state['calibrated']=0
+                    calibration_due=time.monotonic()+.5
                 result={'ok':True}
             elif op=='read':
                 time.sleep(.03)
+                if calibration_due is not None and time.monotonic()>=calibration_due:
+                    state['calibrated']=0 if calibration_fail else 1
+                    pending.append('Calibration FAIL' if calibration_fail else 'Calibration OK')
+                    calibration_due=None
                 if state['trace'] and state['running']:
                     seq+=1
                     for i in range(10):
@@ -99,6 +109,7 @@ class AlgorithmUI(unittest.TestCase):
         page.route('**/api/**',endpoint)
         page.goto(self.origin+'/algorithm.html')
         page.wait_for_function("() => document.querySelector('#port').value === 'SIMULATED'")
+        self.assertTrue(page.locator('#calibrate').is_disabled())
         page.locator('#connect').click()
         page.wait_for_function("() => document.getElementById('actual0').firstChild.textContent === '14.000'")
         page.wait_for_function("() => !document.getElementById('sync').disabled")
@@ -111,8 +122,24 @@ class AlgorithmUI(unittest.TestCase):
             print('UI diagnostic:',page.locator('#notice').inner_text(),page.locator('#stageState').inner_text(),sent,state)
             raise
         page.locator('#stop').click();page.wait_for_function("() => document.getElementById('notice').textContent.includes('采集已停止')")
+        self.assertTrue(page.locator('#calibrate').is_disabled())
         page.locator('#start').click();page.wait_for_function("() => document.getElementById('notice').textContent.includes('标定完成')")
+        page.locator('#calibrate').click()
+        page.wait_for_function("() => document.getElementById('calibrate').textContent === '标定中…'")
+        self.assertTrue(page.locator('#calibrate').is_disabled())
+        self.assertTrue(page.locator('#stop').is_disabled())
+        page.wait_for_function("() => document.getElementById('notice').textContent.includes('重新标定完成')")
+        self.assertEqual(sent.count('ML CALIB'),1)
+        self.assertEqual(page.locator('#calibrate').inner_text(),'重新标定')
+        self.assertTrue(page.locator('#calibrate').is_enabled())
+        calibration_fail=True
+        page.locator('#calibrate').click()
+        page.wait_for_function("() => document.getElementById('notice').textContent.includes('重新标定未完成')")
+        self.assertIn('Calibration FAIL',page.locator('#notice').inner_text())
+        self.assertIn('error',page.locator('#notice').get_attribute('class'))
+        self.assertTrue(page.locator('#calibrate').is_enabled())
         page.locator('#connect').click();page.wait_for_function("() => document.getElementById('connect').textContent === '连接设备'")
+        self.assertTrue(page.locator('#calibrate').is_disabled())
         self.assertIn('ML NODE 4 0',sent);self.assertIn('ML TRACE 0',sent)
         self.assertFalse(any(c.startswith(('ML CHFLAG','ML SAVECFG','ML SET ')) for c in sent))
         page.close()
