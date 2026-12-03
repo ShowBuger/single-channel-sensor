@@ -199,6 +199,15 @@ class AlgorithmTests(unittest.TestCase):
         self.assertEqual(p.step((11,22,33))[1],(2,1,-3))
         self.assertEqual(struct.unpack('<3f',bytes(p.f.u.mem_read(OUT+52,12))),(2,1,3))
 
+    def test_persisted_rotation_disable_applies_without_trace_or_runtime_bypass(self):
+        p=Pipeline(flags=1)
+        p.f.u.mem_write(PARAMS+13,b'\x01')
+        p.f.u.mem_write(CC,struct.pack('<4f',10,20,30,0))
+        p.f.u.mem_write(CC+80,struct.pack('<9b',0,1,0,1,0,0,0,0,-1))
+        self.assertEqual(p.step((11,22,33))[1],(1,2,3))
+        self.assertEqual(p.step((11,22,33),trace=True)[1],(1,2,3))
+        self.assertFalse(struct.unpack('<H',p.f.u.mem_read(TRACE+250,2))[0] & (1<<1))
+
     @unittest.skipIf(V2_ONLY,'MA03 no longer contains legacy stages')
     def test_legacy_time_scaled_window(self):
         p=Pipeline(profile=0,flags=4,rate=100)
@@ -345,26 +354,62 @@ class FirmwareIntegrationTests(unittest.TestCase):
         self.f.call('Config_SetDefaults',self.f.sym['g_config'])
         self.f.call('AlgoParams_Load',self.f.sym['g_config'])
 
-    def test_node_commands_are_runtime_only_and_protect_mandatory_stages(self):
+    def test_node_commands_persist_enable_and_disable_and_protect_mandatory_stages(self):
         f=self.f
+        flash=0x081E0000
+        f.u.mem_map(flash,0x20000)
+        writes=[]
+        def save():
+            payload=bytes(f.u.mem_read(f.reg(0),f.reg(1)))
+            writes.append(payload)
+            f.u.mem_write(flash,payload)
+        f.stub('plat_cfgstore_ptr',lambda:flash)
+        f.stub('plat_cfgstore_write',save)
         original=bytes(f.u.mem_read(f.sym['g_config'],96))
         self.assertIn('trace=0',f.command('ML NODES'))
         self.assertIn('Error:',f.command('ML NODE 0 0'))
-        if V2_ONLY:
-            self.assertIn('v2_only=1',f.command('ML NODES'))
-            self.assertIn('NODE s=3 enabled=1',f.command('ML NODE 3 1'))
-        else:
-            self.assertIn('Error:',f.command('ML NODE 3 1'))
         self.assertIn('Error:',f.command('ML NODE 999 0'))
-        self.assertIn('NODE s=4 enabled=0',f.command('ML NODE 4 0'))
-        self.assertIn('bypass=16',f.command('ML NODES'))
-        self.assertIn('NODE s=4 enabled=1',f.command('ML NODE 4 1'))
-        self.assertIn('bypass=0',f.command('ML NODES'))
+        self.assertEqual(writes,[])
+        self.assertEqual(bytes(f.u.mem_read(f.sym['g_config'],96)),original)
+        if not V2_ONLY:
+            self.assertIn('Error:',f.command('ML NODE 3 1'))
+        for node,bit in ((2,1),(3,128),(4,8),(5,4),(6,2),(7,64),(8,16),(9,32)):
+            if node==3 and not V2_ONLY:continue
+            for enabled in (1,0):
+                self.assertIn(f'NODE s={node} enabled={enabled} saved=1',f.command(f'ML NODE {node} {enabled}'))
+                self.assertEqual(bool(f.config()[2]&bit),bool(enabled))
+                self.assertEqual(bool(writes[-1][6]&bit),bool(enabled))
+                self.assertEqual(f.call('Config_Load',f.sym['g_config']),0)
+                self.assertEqual(bool(f.config()[2]&bit),bool(enabled))
+                f.call('AlgoParams_Load',f.sym['g_config'])
+                f.u.mem_write(f.sym['FLAG_RES'],f.config()[2:3])
+                self.assertIn('bypass=0',f.command('ML NODES'))
+        if V2_ONLY:
+            for enabled in (0,1):
+                self.assertIn(f'NODE s=1 enabled={enabled} saved=1',f.command(f'ML NODE 1 {enabled}'))
+                self.assertEqual(writes[-1][57],1-enabled)
+                self.assertEqual(f.call('Config_Load',f.sym['g_config']),0)
+                f.call('AlgoParams_Load',f.sym['g_config'])
+                self.assertIn(f'bypass={2 if not enabled else 0}',f.command('ML NODES'))
+                cfg=json.loads(f.command('ML GETCFG').split('CFG_BEGIN\r\n')[1].split('\r\nCFG_END')[0])
+                self.assertEqual(cfg['algo']['rotation_disabled'],1-enabled)
+        count=len(writes)
         self.assertIn('TRACE 1',f.command('ML TRACE 1'))
         self.assertIn('trace=1',f.command('ML NODES'))
         self.assertIn('Error:',f.command('ML TRACE 2'))
         self.assertIn('TRACE 0',f.command('ML TRACE 0'))
-        self.assertEqual(bytes(f.u.mem_read(f.sym['g_config'],96)),original)
+        self.assertEqual(len(writes),count)
+
+    def test_node_save_failure_reports_unsaved_live_state(self):
+        f=self.f
+        f.stub('plat_cfgstore_write',lambda:1)
+        reply=f.command('ML NODE 5 1')
+        self.assertIn('Error: node applied but Flash save failed',reply)
+        self.assertNotIn('saved=1',reply)
+        self.assertTrue(f.config()[2]&4)
+        self.assertTrue(f.u.mem_read(f.sym['FLAG_RES'],1)[0]&4)
+        self.assertEqual(f.parse({'algo':{'rotation_disabled':1}}),0)
+        self.assertNotEqual(f.parse({'algo':{'rotation_disabled':2}}),0)
 
     def test_schema5_migration_preserves_parameters_and_selects_supported_profile(self):
         f=self.f

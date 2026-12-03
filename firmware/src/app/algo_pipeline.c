@@ -314,6 +314,7 @@ bool Algo_ProcessTrace(const AlgoPair_t *in,const AlgoTiming_t *t,const AlgoChan
     active.config.profile=ALGO_PROFILE_V2;
     p=&active;
 #endif
+    if(p->config.rotation_disabled) bypass|=1U<<1;
     if(trace) {
         memset(trace,0,sizeof(*trace)); trace->seq=t->seq; trace->timestamp_us=t->actual_us;
         trace->profile=p->config.profile;

@@ -97,6 +97,8 @@ typedef struct {
 } Config_TypeDef;                   /* schema 6; legacy prefix unchanged */
 _Static_assert(offsetof(Config_TypeDef, algo) == 52, "Legacy prefix changed");
 _Static_assert(sizeof(AlgoConfig_t) == 40, "Algorithm configuration layout changed");
+_Static_assert(offsetof(AlgoConfig_t, rotation_disabled) == 1, "Rotation flag must use former padding");
+_Static_assert(offsetof(AlgoConfig_t, window_ms) == 2, "Algorithm fields moved");
 _Static_assert(sizeof(Config_TypeDef) == 96, "Schema 6 layout changed");
 _Static_assert(offsetof(Config_TypeDef, range) == 10, "Config range offset changed");
 _Static_assert(offsetof(Config_TypeDef, product_model) == 40, "Config product offset changed");

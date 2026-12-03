@@ -32,6 +32,7 @@ typedef struct {
 
 typedef struct {
     uint8_t profile;
+    uint8_t rotation_disabled; /* 复用原填充字节：0=启用坐标旋转，1=关闭。 */
     uint16_t window_ms, stable_ms, tau_ms, tau_lp_ms, calib_ms;
     uint16_t spike_med_ms, spike_mad_ms, spike_confirm_ms, spike_hold_ms;
     float spike_k, stab_k;

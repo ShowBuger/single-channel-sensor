@@ -70,8 +70,18 @@ async function readState(){const line=await request('ML NODES',/^NODES /),next=M
 async function setNode(id,enabled){
   await operation(async()=>{
     if(demo){if(enabled){state.bypass&=~(1<<id);state.flags|=M.stages[id].bit;}else state.bypass|=1<<id;}
-    else{await request(`ML NODE ${id} ${+enabled}`,new RegExp(`^NODE s=${id} enabled=${+enabled}$`));await readState();}
-    reset();announce(`${demo?'演示 · ':''}S${id} ${M.stages[id].name}已${enabled?'启用':'旁路'}，已清空当前曲线。${demo?'':'本次修改仅在 RAM 中生效。'}`);
+    else{
+      try{
+        const reply=await request(`ML NODE ${id} ${+enabled}`,new RegExp(`^NODE s=${id} enabled=${+enabled}(?: saved=1)?$`));
+        if(!reply.endsWith(' saved=1'))throw new Error('设备未确认保存，请更新固件后重试。');
+        await readState();
+        if((M.availability(state,id)!=='bypass')!==enabled)throw new Error('节点状态回读不一致。');
+      }catch(error){
+        try{await readState();}catch{}
+        reset();throw new Error('节点保存未完成：'+error.message);
+      }
+    }
+    reset();announce(`${demo?'演示 · ':''}S${id} ${M.stages[id].name}已${enabled?'启用':'关闭'}，已清空当前曲线。${demo?'':'已立即生效并保存到 Flash，重启后保留。'}`);
   });
 }
 async function initPorts(){

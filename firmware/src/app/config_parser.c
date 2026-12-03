@@ -151,6 +151,11 @@ uint8_t Config_ParseSingleKV(Config_TypeDef *cfg, const char *key, const char *v
         return 2;
     }
 
+    if (!strcmp(key,"algo.rotation_disabled")) {
+        if (!parse_uint8(value,&tmp_u8) || tmp_u8>1) return 2;
+        cfg->algo.rotation_disabled=tmp_u8;
+        return 0;
+    }
     if (!strcmp(key,"algo.profile")) {
         if (!strcmp(value,"legacy")) tmp_u8=ALGO_PROFILE_LEGACY;
         else if (!strcmp(value,"v2")) tmp_u8=ALGO_PROFILE_V2;
@@ -272,7 +277,7 @@ uint8_t Config_Validate(const Config_TypeDef *cfg)
 
     const AlgoConfig_t *a=&cfg->algo;
     if(type==SENSOR_TYPE_AK09974C && a->profile!=ALGO_PROFILE_V2) return 50;
-    if(a->profile>ALGO_PROFILE_V2 || !a->window_ms || a->window_ms>500 ||
+    if(a->rotation_disabled>1 || a->profile>ALGO_PROFILE_V2 || !a->window_ms || a->window_ms>500 ||
        !a->stable_ms || a->stable_ms>60000 || !a->tau_ms || a->tau_ms>60000 ||
        !a->tau_lp_ms || a->tau_lp_ms>60000 || a->calib_ms<100 || a->calib_ms>10000 ||
        !a->spike_med_ms || a->spike_med_ms>50 || !a->spike_mad_ms || a->spike_mad_ms>500 ||

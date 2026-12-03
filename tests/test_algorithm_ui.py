@@ -39,7 +39,7 @@ class AlgorithmUI(unittest.TestCase):
         page.wait_for_function("() => document.getElementById('actual0').firstChild.textContent !== '—'")
         self.assertEqual(page.locator('.node').count(),10)
         page.get_by_role('switch',name='启用 S4 背景补偿',exact=True).uncheck()
-        page.wait_for_function("() => document.getElementById('notice').textContent.includes('已旁路')")
+        page.wait_for_function("() => document.getElementById('notice').textContent.includes('已关闭')")
         self.assertFalse(page.get_by_role('switch',name='启用 S4 背景补偿',exact=True).is_checked())
         page.get_by_role('switch',name='启用 S4 背景补偿',exact=True).check()
         page.wait_for_timeout(500)
@@ -61,20 +61,25 @@ class AlgorithmUI(unittest.TestCase):
         self.assertEqual(errors,[])
         page.close()
 
-    def test_device_protocol_and_ram_node_switch(self):
+    def test_device_protocol_and_persistent_node_switch(self):
         page=self.browser.new_page(viewport={'width':1280,'height':1000})
         page.on('pageerror',lambda error:print('Browser error:',error))
         pending=[];sent=[];state={'profile':1,'flags':255,'bypass':0,'calibrated':1,'trace':0,'running':1,'v2_only':1}
         seq=0
         calibration_due=None
         calibration_fail=False
+        save_fail=False
+        old_firmware=False
+        persisted={'flags':255,'bypass':0}
         def endpoint(route):
             nonlocal seq,calibration_due
             op=route.request.url.split('/api/')[-1]
             result={}
             if op=='session':result={'token':'test','transport':'windows-serial'}
             elif op=='ports':result={'ports':['SIMULATED']}
-            elif op=='connect':result={'connection':'fake'}
+            elif op=='connect':
+                state.update(persisted)
+                result={'connection':'fake'}
             elif op=='write':
                 command=route.request.post_data_json['command'];sent.append(command)
                 if command=='ML VERSION':pending.append('VERSION proto=2 fw=test board=sim sensors=sim')
@@ -83,9 +88,17 @@ class AlgorithmUI(unittest.TestCase):
                     state['trace']=int(command[-1]);pending.append('TRACE '+command[-1])
                 elif command.startswith('ML NODE '):
                     _,_,node,enabled=command.split();node=int(node);enabled=int(enabled)
-                    if enabled:state['bypass'] &= ~(1<<node)
-                    else:state['bypass'] |= 1<<node
-                    pending.append(f'NODE s={node} enabled={enabled}')
+                    bits={1:0,2:1,3:128,4:8,5:4,6:2,7:64,8:16,9:32}
+                    if node==1:
+                        if enabled:state['bypass'] &= ~(1<<node)
+                        else:state['bypass'] |= 1<<node
+                    elif enabled:state['flags'] |= bits[node]
+                    else:state['flags'] &= ~bits[node]
+                    if save_fail:pending.append('Error: node applied but Flash save failed')
+                    elif old_firmware:pending.append(f'NODE s={node} enabled={enabled}')
+                    else:
+                        persisted.update(flags=state['flags'],bypass=state['bypass'])
+                        pending.append(f'NODE s={node} enabled={enabled} saved=1')
                 elif command=='ML STOP':state['running']=0;pending.append('Stopped')
                 elif command=='ML START':state['running']=1;pending.append('Sensor started successfully')
                 elif command=='ML CALIB':
@@ -101,7 +114,8 @@ class AlgorithmUI(unittest.TestCase):
                 if state['trace'] and state['running']:
                     seq+=1
                     for i in range(10):
-                        run=0 if state['bypass']&(1<<i) else 1
+                        bits=[0,0,1,128,8,4,2,64,16,32]
+                        run=0 if state['bypass']&(1<<i) or (bits[i] and not state['flags']&bits[i]) else 1
                         pending.append(f'N seq={seq} t={seq*100000} p=1 s={i} run={run} valid=1 err=0 x={10+i} y=2 z=3 rx=4 ry=5 rz=6')
                 data=('\r\n'.join(pending)+'\r\n').encode() if pending else b'';pending.clear()
                 result={'connected':True,'data':base64.b64encode(data).decode()}
@@ -121,6 +135,27 @@ class AlgorithmUI(unittest.TestCase):
         except Exception:
             print('UI diagnostic:',page.locator('#notice').inner_text(),page.locator('#stageState').inner_text(),sent,state)
             raise
+        self.assertIn('已立即生效并保存到 Flash',page.locator('#notice').inner_text())
+        self.assertFalse(persisted['flags']&8)
+        page.locator('#connect').click()
+        page.wait_for_function("() => document.getElementById('connect').textContent === '连接设备'")
+        page.locator('#connect').click()
+        page.wait_for_function("() => !document.getElementById('sync').disabled")
+        self.assertFalse(page.get_by_role('switch',name='启用 S4 背景补偿',exact=True).is_checked())
+        save_fail=True
+        page.get_by_role('switch',name='启用 S5 低通滤波',exact=True).uncheck()
+        page.wait_for_function("() => document.getElementById('notice').textContent.includes('Flash save failed')")
+        self.assertTrue(persisted['flags']&4)
+        self.assertFalse(page.get_by_role('switch',name='启用 S5 低通滤波',exact=True).is_checked())
+        self.assertIn('error',page.locator('#notice').get_attribute('class'))
+        save_fail=False
+        page.get_by_role('switch',name='启用 S5 低通滤波',exact=True).check()
+        page.wait_for_function("() => document.getElementById('notice').textContent.includes('已立即生效并保存到 Flash')")
+        old_firmware=True
+        page.get_by_role('switch',name='启用 S4 背景补偿',exact=True).check()
+        page.wait_for_function("() => document.getElementById('notice').textContent.includes('设备未确认保存')")
+        self.assertFalse(persisted['flags']&8)
+        old_firmware=False
         page.locator('#stop').click();page.wait_for_function("() => document.getElementById('notice').textContent.includes('采集已停止')")
         self.assertTrue(page.locator('#calibrate').is_disabled())
         page.locator('#start').click();page.wait_for_function("() => document.getElementById('notice').textContent.includes('标定完成')")

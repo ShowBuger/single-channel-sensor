@@ -391,6 +391,7 @@ static void Handle_GetCfg(const char *cmd)
                   (double)g_algo.stability_threshold);
     const AlgoConfig_t *a=&g_algo.config;
     SendResponsef("\"profile\":%u,\"window_ms\":%u,\"stable_ms\":%u,\"tau_ms\":%u,",a->profile,a->window_ms,a->stable_ms,a->tau_ms);
+    SendResponsef("\"rotation_disabled\":%u,",a->rotation_disabled);
     SendResponsef("\"tau_lp_ms\":%u,\"calib_ms\":%u,\"spike_med_ms\":%u,\"spike_mad_ms\":%u,",a->tau_lp_ms,a->calib_ms,a->spike_med_ms,a->spike_mad_ms);
     SendResponsef("\"spike_confirm_ms\":%u,\"spike_hold_ms\":%u,\"spike_k\":%.9g,",a->spike_confirm_ms,a->spike_hold_ms,(double)a->spike_k);
     SendResponsef("\"stab_k\":%.9g,\"kx\":%.9g,\"ky\":%.9g,\"kz\":%.9g},",(double)a->stab_k,(double)a->gain[0],(double)a->gain[1],(double)a->gain[2]);
@@ -535,7 +536,10 @@ static void Handle_Node(const char *cmd)
        Sensor_SetNode((uint8_t)node,(uint8_t)enabled)) {
         SendResponse("Error: NODE requires an available stage 1..9 and 0|1; S0 is mandatory\r\n"); return;
     }
-    SendResponsef("NODE s=%u enabled=%u\r\n",node,enabled);
+    if(Config_Save_All()!=0) {
+        SendResponse("Error: node applied but Flash save failed\r\n"); return;
+    }
+    SendResponsef("NODE s=%u enabled=%u saved=1\r\n",node,enabled);
 }
 static void Handle_Trace(const char *cmd)
 {

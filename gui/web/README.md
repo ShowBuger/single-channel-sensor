@@ -84,5 +84,5 @@ node --test gui/web/tests/core.test.cjs gui/web/tests/import.test.cjs gui/web/te
 
 开发版主页面的“算法节点”进入 `algorithm.html`，也可在本地服务地址后加 `/algorithm.html?demo=1` 体验演示。
 支持各节点实际/参考数据、开关、legacy/v2 切换、曲线暂停和 CSV 导出；真实节点需要支持 `nodes,trace` 的新固件。
-先断开其他页面的串口，再连接本页。开关仅改 RAM，切换配置档后需重新开始采集标定。
+先断开其他页面的串口，再连接本页。节点开关立即生效并保存到 Flash，重启后保留；需使用支持 `saved=1` 回执的新固件，保存失败会显示错误。演示模式不写入设备。切换配置档后需重新开始采集标定。
 详见 [硬件报告与协议说明](../../docs/硬件实测与算法工具交付_2026-11-19.md)。

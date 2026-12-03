@@ -267,6 +267,7 @@ function sensorFieldActive(product,key){
 const IMPORT_FIELDS={sensor:{type:[localize('传感器类型','Sensor type'),0,2],gain:[localize('增益档位','Gain setting'),0,15],osr:[localize('过采样档位','Oversampling setting'),0,5],filt:[localize('数字滤波等级','Digital filter level'),0,7],resx:[localize('X 轴分辨率','X axis resolution'),0,3],resy:[localize('Y 轴分辨率','Y axis resolution'),0,3],resz:[localize('Z 轴分辨率','Z axis resolution'),0,3],tcmp:[localize('温度补偿','Temperature compensation'),0,1],range:[localize('磁场量程','Magnetic field range'),0,1],opmode:[localize('工作模式','Operating mode'),0,3],magch:[localize('磁场测量通道','Magnetic measurement channels'),0,7],version:[localize('传感器版本','Sensor version'),0,1],mcyc:[localize('连续测量周期','Continuous measurement cycle'),0,255]},algo:{flag:[localize('算法功能标志','Algorithm flags'),0,255],xmap:[localize('X 轴映射系数','X axis mapping factor')],ymap:[localize('Y 轴映射系数','Y axis mapping factor')],zmap:[localize('Z 轴映射系数','Z axis mapping factor')],dead:[localize('死区倍数','Dead-zone multiplier')],spike:[localize('尖峰过滤倍数','Spike filter multiplier')],stab:[localize('稳定性阈值','Stability threshold')]},log:{level:[localize('日志等级','Log level'),0,4]}};
 // Optional schema-6 fields: do not inject them into files for older firmware.
 const ALGO_OPTIONAL={
+  rotation_disabled:[localize('关闭坐标旋转（0=启用，1=关闭）','Disable rotation (0=on, 1=off)'),0,1],
   profile:[localize('算法配置档（0=legacy，1=v2）','Profile (0=legacy, 1=v2)'),0,1],
   window_ms:[localize('平均窗口（ms）','Window (ms)'),1,500],
   stable_ms:[localize('稳定持续时间（ms）','Stable time (ms)'),1,60000],

@@ -48,7 +48,7 @@
 | 48 | 0x081E0034 | mcyc / sensor.mcyc（仅MA03使用，原填充字节；MA01/MA02为0） | 1 |
 | 49–51 | 0x081E0035 | 编译器对齐填充 | 3 |
 | 52 | 0x081E0038 | algo.profile（0=legacy，1=v2） | 1 |
-| 53 | 0x081E0039 | 对齐填充 | 1 |
+| 53 | 0x081E0039 | algo.rotation_disabled（0=启用坐标旋转，1=关闭；复用原零值填充） | 1 |
 | 54 | 0x081E003A | algo.window_ms | 2 |
 | 56 | 0x081E003C | algo.stable_ms | 2 |
 | 58 | 0x081E003E | algo.tau_ms | 2 |

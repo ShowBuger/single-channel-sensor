@@ -84,7 +84,8 @@ class ProtocolTransportTests(unittest.TestCase):
         self.assertTrue(reply.endswith('\r\nCFG_END\r\n'))
         cfg=json.loads(reply.split('\r\n')[1])
         self.assertEqual(cfg['product'],'MA03')
-        self.assertEqual(cfg['sensor']['range'],1)
+        self.assertEqual(cfg['sensor']['range'],0)
+        self.assertEqual(cfg['algo']['rotation_disabled'],0)
         self.assertEqual(self.f.output,[])
 
     def test_import_replies_use_the_same_transmit_queue(self):

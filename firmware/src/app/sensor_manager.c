@@ -59,18 +59,23 @@ static AlgoParams_t s_previous_params;
 static AlgoChannelCfg_t s_previous_channel;
 static uint8_t s_previous_flags, s_initialized, s_format_v2, s_refout;
 static AlgoTrace_t s_trace;
-static uint16_t s_node_bypass;
 static uint8_t s_trace_enabled,s_trace_ready,s_trace_clock;
 static uint32_t s_trace_time;
 void Sensor_SetTrace(uint8_t enabled) { s_trace_enabled=enabled; s_trace_ready=0; s_trace_clock=0; }
 uint8_t Sensor_GetTrace(void) { return s_trace_enabled; }
-uint16_t Sensor_GetNodeBypass(void) { return s_node_bypass; }
+uint16_t Sensor_GetNodeBypass(void) { return g_algo.config.rotation_disabled ? 1U<<1 : 0; }
 uint8_t Sensor_SetNode(uint8_t node,uint8_t enabled)
 {
     static const uint8_t bits[10]={0,0,1,128,8,4,2,64,16,32};
     if(node==0 || node>=10 || (g_algo.config.profile==0 && (node==1 || node==3))) return 1;
-    if(enabled) { s_node_bypass&=~(1U<<node); FLAG_RES|=bits[node]; }
-    else s_node_bypass|=1U<<node;
+    if(node==1) {
+        g_algo.config.rotation_disabled=!enabled;
+        g_config.algo.rotation_disabled=!enabled;
+    } else {
+        if(enabled) FLAG_RES|=bits[node];
+        else FLAG_RES&=(uint8_t)~bits[node];
+        g_config.FLAG_RES=FLAG_RES;
+    }
     Sensor_ResetAlgorithm(); s_trace_ready=0;
     return 0;
 }
@@ -129,8 +134,8 @@ void Sensor_ProcessSample(const AlgoPair_t *sample,const AlgoTiming_t *timing)
     }
     s_output_timing=*timing;
     uint8_t trace_now=s_trace_enabled && (!s_trace_clock || (uint32_t)(timing->actual_us-s_trace_time)>=100000U);
-    bool valid=(trace_now || s_node_bypass) ?
-        Algo_ProcessTrace(sample,timing,&cc,&params,FLAG_RES,s_refout,&s_algorithm,&s_output,s_node_bypass,trace_now?&s_trace:NULL) :
+    bool valid=trace_now ?
+        Algo_ProcessTrace(sample,timing,&cc,&params,FLAG_RES,s_refout,&s_algorithm,&s_output,0,&s_trace) :
         Algo_Process(sample,timing,&cc,&params,FLAG_RES,s_refout,&s_algorithm,&s_output);
     if(valid)
         processed_sensor_data[0]=s_output.value;
