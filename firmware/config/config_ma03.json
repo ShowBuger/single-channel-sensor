@@ -17,6 +17,7 @@
   },
   "algo": {
     "profile": 1,
+    "tau_lp_ms": 50,
     "kx": 1,
     "ky": 1,
     "kz": 1,

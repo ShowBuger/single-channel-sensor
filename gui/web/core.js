@@ -255,7 +255,7 @@ function productDefaults(product='MA02'){
   if(product==='MA01'){Object.assign(config.sensor,{type:0,gain:7,osr:2,opmode:0});Object.assign(config.algo,{flag:123,xmap:.1,ymap:.1,zmap:-.1});}
   if(product==='MA03'){
     Object.assign(config.sensor,{type:2,gain:0,osr:1,range:0,opmode:1,mcyc:10});
-    config.algo.profile=1;
+    config.algo.profile=1;config.algo.tau_lp_ms=50;
   }
   return config;
 }
