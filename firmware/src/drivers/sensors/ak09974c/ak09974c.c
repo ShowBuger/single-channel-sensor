@@ -1,6 +1,7 @@
 #include "ak09974c.h"
 #include "../../bsp/bsp_i2c_soft.h"
 #include "../../bsp/bsp_delay.h"
+#include "../../bsp/log_manager.h"
 #include <stddef.h>
 
 /* 设置寄存器只能在 Power-down 下修改，连续测量运行中直接拒绝。 */
@@ -107,18 +108,31 @@ uint8_t AK09974C_Init(AK09974C_Handle_t *dev, uint8_t i2c_id, uint8_t i2c_addr, 
 
     // 1. 写VIO：上电后其他寄存器在此之前不可访问
     result = AK09974C_SetVIO(dev, vio);
-    if (result) return result;
+    if (result) {
+        LOG_E("AK09974C", "Init addr=0x%02X stage=VIO code=%u", i2c_addr, result);
+        return result;
+    }
     Delay_us(100);  // Twait >= 100µs（手册 8.2）
 
     // 2. 软复位：MCU复位后芯片可能仍在连续测量，回到Power-down并恢复默认值（VIO保留）
     result = AK09974C_SoftReset(dev);
-    if (result) return result;
+    if (result) {
+        LOG_E("AK09974C", "Init addr=0x%02X stage=reset code=%u", i2c_addr, result);
+        return result;
+    }
 
     // 3. 校验ID
     result = AK09974C_ReadID(dev, &company_id, &device_id);
-    if (result) return result;
-    if (company_id != AK09974C_COMPANY_ID) return 100;
-    if (device_id != AK09974C_DEVICE_ID) return 101;
+    if (result) {
+        LOG_E("AK09974C", "Init addr=0x%02X stage=read_id code=%u", i2c_addr, result);
+        return result;
+    }
+    if (company_id != AK09974C_COMPANY_ID || device_id != AK09974C_DEVICE_ID) {
+        LOG_E("AK09974C", "Init addr=0x%02X ID=0x%02X/0x%02X expected=0x%02X/0x%02X",
+              i2c_addr, company_id, device_id, AK09974C_COMPANY_ID, AK09974C_DEVICE_ID);
+        return company_id != AK09974C_COMPANY_ID ? 100 : 101;
+    }
+    LOG_I("AK09974C", "Init addr=0x%02X ID=0x%02X/0x%02X OK", i2c_addr, company_id, device_id);
 
     return 0;
 }

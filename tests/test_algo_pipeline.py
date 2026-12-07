@@ -36,11 +36,12 @@ class Pipeline:
         self.f.u.mem_write(PARAMS+offsets[key], struct.pack('<f', value))
 
     def step(self, a=(0,0,0), r=(0,0,0), valid=1, actual_us=None,
-             reference_us=None, error=0, triggered=1, reference_output=1, trace=False, bypass=0):
+             reference_us=None, error=0, triggered=1, reference_output=1, trace=False, bypass=0,
+             reference_invalid=0):
         self.seq += 1
         t = actual_us if actual_us is not None else round(self.seq*1e6/self.rate)
         tr = reference_us if reference_us is not None else t
-        self.f.u.mem_write(IN, struct.pack('<4f4fB3x', *a,25,*r,25,valid))
+        self.f.u.mem_write(IN, struct.pack('<4f4fBB2x', *a,25,*r,25,valid,reference_invalid))
         self.f.u.mem_write(TIME, struct.pack('<IIIHBBB3x', t&0xFFFFFFFF,tr&0xFFFFFFFF,
                                            self.seq,self.rate,1,triggered,error))
         u = self.f.u
@@ -60,6 +61,29 @@ class Pipeline:
 
 
 class AlgorithmTests(unittest.TestCase):
+    def test_invalid_reference_bypasses_compensation_and_keeps_other_nodes(self):
+        p=Pipeline(flags=1|8|16)
+        p.f.u.mem_write(CC,struct.pack('<4f',1,2,3,0))
+        p.f.u.mem_write(CC+68,struct.pack('<3f',2,3,4))
+        valid,a,r=p.step((11,22,33),(math.nan,math.inf,-math.inf),
+                         reference_invalid=1,trace=True)
+        self.assertEqual((valid,a,r),(1,(20,60,120),(0,0,0)))
+        self.assertEqual(p.f.floats(OUT+16,4),(0,0,0,0))
+        executed=struct.unpack('<H',p.f.u.mem_read(TRACE+250,2))[0]
+        self.assertFalse(executed & (1<<4))
+        self.assertEqual(executed & ((1<<2)|(1<<8)),(1<<2)|(1<<8))
+        self.assertEqual(p.step((math.nan,0,0),reference_invalid=1)[0],0)
+
+    def test_invalid_reference_noise_is_excluded_and_recovery_resets_alignment(self):
+        p=Pipeline(flags=2|8)
+        p.param('dead',1)
+        p.f.u.mem_write(CC+48,struct.pack('<3f',100,100,100))
+        self.assertAlmostEqual(p.step((1.3,0,0),reference_invalid=1)[1][0],1.3)
+        p=Pipeline(flags=8)
+        p.step(r=(100,0,0),actual_us=11000,reference_us=10000)
+        p.step((5,0,0),reference_invalid=1)
+        self.assertEqual(p.step((5,0,0),(2,0,0),actual_us=32000,reference_us=30000)[1][0],3)
+
     @unittest.skipUnless(V2_ONLY,'MA03 build policy')
     def test_ma03_cannot_execute_legacy_even_with_unvalidated_parameters(self):
         p,q=Pipeline(profile=0,flags=255),Pipeline(profile=1,flags=255)

@@ -490,9 +490,10 @@ static void Handle_Status(const char *cmd)
 {
     (void)cmd;
     const AlgoCounters_t c=*Sensor_AlgoCounters();
-    SendResponsef("STATUS running=%u calibrated=%u profile=%s bus=%lu faults=%lu timeouts=%lu skewed=%lu\r\n",
+    SendResponsef("STATUS running=%u calibrated=%u profile=%s bus=%lu faults=%lu timeouts=%lu skewed=%lu ref_valid=%u\r\n",
         SENSOR_Run[0],sensor_calibration[0].calibrated,g_algo.config.profile==ALGO_PROFILE_V2?"v2":"legacy",
-        (unsigned long)c.bus_errors,(unsigned long)c.faults,(unsigned long)c.timeouts,(unsigned long)c.skewed);
+        (unsigned long)c.bus_errors,(unsigned long)c.faults,(unsigned long)c.timeouts,(unsigned long)c.skewed,
+        Sensor_ReferenceAvailable());
     uint32_t rx_bytes,rx_lines;
     Serial_GetRxStats(&rx_bytes,&rx_lines);
     SendResponsef("UART rx_drops=%lu line_drops=%lu tx_errors=%lu\r\n",
@@ -521,13 +522,13 @@ static void Handle_Status(const char *cmd)
 static void Handle_Nodes(const char *cmd)
 {
     (void)cmd;
-    SendResponsef("NODES profile=%u flags=%u bypass=%u calibrated=%u trace=%u running=%u"
+    SendResponsef("NODES profile=%u flags=%u bypass=%u calibrated=%u trace=%u running=%u ref_valid=%u"
 #ifdef ALGO_V2_ONLY
         " v2_only=1"
 #endif
         "\r\n",
         g_algo.config.profile,FLAG_RES,Sensor_GetNodeBypass(),sensor_calibration[0].calibrated,
-        Sensor_GetTrace(),SENSOR_Run[0]);
+        Sensor_GetTrace(),SENSOR_Run[0],Sensor_ReferenceAvailable());
 }
 static void Handle_Node(const char *cmd)
 {

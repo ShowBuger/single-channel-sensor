@@ -37,6 +37,8 @@ uint32_t Sensor_AcquisitionPeriodMs(void);
 void Sensor_ProcessSample(const AlgoPair_t *sample, const AlgoTiming_t *timing);
 void Sensor_ResetAlgorithm(void);
 const AlgoCounters_t *Sensor_AlgoCounters(void);
+/* 参考失效后保持单传感器运行，重新 START 探测并标定后恢复补偿。 */
+uint8_t Sensor_ReferenceAvailable(void);
 typedef uint8_t (*SensorCalibrationExecutor)(void);
 void Sensor_SetCalibrationExecutor(SensorCalibrationExecutor executor);
 uint8_t Sensor_CalibrateOwned(void);

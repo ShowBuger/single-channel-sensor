@@ -11,6 +11,8 @@
 
 #define BOARD_NAME                  "ma03_h743"
 #define BOARD_UART_BAUD             921600U
+/* MA03 的 1V8/PCA9306 总线采用 5 us 半周期，给 ACK 和数据上升沿留出裕量。 */
+#define BOARD_SWI2C_HALF_PERIOD_US   5U
 
 /* Sensor manifest: what is fitted on this board. The acquisition layer looks the
  * driver up at runtime; imported configs must match this type and product. */

@@ -61,13 +61,20 @@ static uint8_t s_previous_flags, s_initialized, s_format_v2, s_refout;
 static AlgoTrace_t s_trace;
 static uint8_t s_trace_enabled,s_trace_ready,s_trace_clock;
 static uint32_t s_trace_time;
+static uint8_t s_reference_available=1, s_previous_reference_invalid;
+uint8_t Sensor_ReferenceAvailable(void) { return s_reference_available; }
 void Sensor_SetTrace(uint8_t enabled) { s_trace_enabled=enabled; s_trace_ready=0; s_trace_clock=0; }
 uint8_t Sensor_GetTrace(void) { return s_trace_enabled; }
-uint16_t Sensor_GetNodeBypass(void) { return g_algo.config.rotation_disabled ? 1U<<1 : 0; }
+uint16_t Sensor_GetNodeBypass(void)
+{
+    return (g_algo.config.rotation_disabled ? 1U<<1 : 0) |
+        (s_reference_available ? 0 : 1U<<4);
+}
 uint8_t Sensor_SetNode(uint8_t node,uint8_t enabled)
 {
     static const uint8_t bits[10]={0,0,1,128,8,4,2,64,16,32};
     if(node==0 || node>=10 || (g_algo.config.profile==0 && (node==1 || node==3))) return 1;
+    if(node==4 && enabled && !s_reference_available) return 1;
     if(node==1) {
         g_algo.config.rotation_disabled=!enabled;
         g_config.algo.rotation_disabled=!enabled;
@@ -121,16 +128,21 @@ void Sensor_ProcessSample(const AlgoPair_t *sample,const AlgoTiming_t *timing)
     memcpy(cc.reference_rotation,reference_rotation,sizeof(reference_rotation));
     cc.legacy_settle_ms=drv() ? drv()->settle_ms : 3;
     cc.quantum_uT=drv() ? drv()->quantum_uT : 1.1f;
-    if(drv() && drv()->quantum)
-        cc.quantum_uT=fmaxf(drv()->quantum(&actual_sensors[0]),drv()->quantum(&reference_sensors[0]));
+    if(drv() && drv()->quantum) {
+        cc.quantum_uT=drv()->quantum(&actual_sensors[0]);
+        if(!sample->reference_invalid)
+            cc.quantum_uT=fmaxf(cc.quantum_uT,drv()->quantum(&reference_sensors[0]));
+    }
     AlgoParams_t params=g_algo;
     /* Replay callers set only the historical first three fields. */
     if(!params.config.window_ms) { AlgoParams_t defaults; Algo_DefaultParams(&defaults); params.config=defaults.config; }
     if(!s_initialized || memcmp(&params,&s_previous_params,sizeof(params)) ||
-       memcmp(&cc,&s_previous_channel,sizeof(cc)) || s_previous_flags!=FLAG_RES) {
+       memcmp(&cc,&s_previous_channel,sizeof(cc)) || s_previous_flags!=FLAG_RES ||
+       s_previous_reference_invalid!=sample->reference_invalid) {
         AlgoCounters_t counters=s_algorithm.counters;
         Algo_Reset(&s_algorithm); s_algorithm.counters=counters;
         s_previous_params=params; s_previous_channel=cc; s_previous_flags=FLAG_RES; s_initialized=1;
+        s_previous_reference_invalid=sample->reference_invalid;
     }
     s_output_timing=*timing;
     uint8_t trace_now=s_trace_enabled && (!s_trace_clock || (uint32_t)(timing->actual_us-s_trace_time)>=100000U);
@@ -160,7 +172,11 @@ uint8_t Scan_Ports(void)
 
     SENSOR_List[0] = 0;
     SENSOR_Run[0] = 0;
-    if (Config_Validate(&g_config)) return 0;
+    uint8_t validation = Config_Validate(&g_config);
+    if (validation) {
+        LOG_E("SCAN", "Config validation failed: code=%u", validation);
+        return 0;
+    }
 
 if (!drv()) {
         LOG_E("SCAN", "[scan] no driver for sensor type %u", (unsigned)BOARD_SENSOR_TYPE);
@@ -171,6 +187,8 @@ if (!drv()) {
     if(r_actual == 0) {
         // 应用配置到实际传感器
         r_actual = Config_ApplyToSensor(&g_config, drv(), &actual_sensors[0], 0);
+    } else {
+        LOG_E("SCAN", "Actual sensor probe failed: code=%u", r_actual);
     }
     LOG_D("SCAN", "[scan] actual begin -> %s", r_actual == 0 ? "OK" : "FAIL");
     IWDG_Feed();
@@ -180,14 +198,18 @@ LOG_D("SCAN", "[scan] Init reference sensor (%s)...", drv()->name);
     if(r_ref == 0) {
         // 应用配置到参考传感器
         r_ref = Config_ApplyToSensor(&g_config, drv(), &reference_sensors[0], 0);
+    } else {
+        LOG_E("SCAN", "Reference sensor probe failed: code=%u", r_ref);
     }
     LOG_D("SCAN", "[scan] reference begin -> %s", r_ref == 0 ? "OK" : "FAIL");
 
-    if(r_actual == 0 && r_ref == 0)
+    s_reference_available=r_ref==0;
+    if(r_actual == 0 && (r_ref == 0 || BOARD_SENSOR_TYPE == SENSOR_TYPE_AK09974C))
     {
         SENSOR_List[0] = 1;
         sensor_count++;
-        LOG_D("SCAN", "[scan] Both sensors ready");
+        if(r_ref == 0) LOG_D("SCAN", "[scan] Both sensors ready");
+        else LOG_W("SENSOR", "Reference unavailable: actual-only sampling; background compensation bypassed");
     }
     else
     {
@@ -277,6 +299,18 @@ static SensorAcquisitionResult acquisition_finish(SensorAcquisition *acq,uint8_t
     return SENSOR_ACQ_COMPLETE;
 }
 
+static uint8_t acquisition_disable_reference(SensorAcquisition *acq)
+{
+    if(BOARD_SENSOR_TYPE != SENSOR_TYPE_AK09974C) return 0;
+    if(s_reference_available)
+        LOG_W("SENSOR", "Reference lost: actual-only sampling; background compensation bypassed until START");
+    s_reference_available=0;
+    acq->sample.reference_invalid=1;
+    memset(&acq->sample.reference,0,sizeof(acq->sample.reference));
+    acq->timing.reference_us=acq->timing.actual_us;
+    return 1;
+}
+
 SensorAcquisitionResult Sensor_AcquisitionStep(SensorAcquisition *acq)
 {
     static uint32_t sequence;
@@ -292,6 +326,7 @@ SensorAcquisitionResult Sensor_AcquisitionStep(SensorAcquisition *acq)
         acq->timing.actual_us=plat_time_us();
         acq->timing.reference_us=acq->timing.actual_us;
         acq->timing.error=1;
+        acq->sample.reference_invalid=!s_reference_available;
         acq->phase=SENSOR_ACQ_TRIGGER;
     }
     if(!SENSOR_Run[0] || !drv()) {
@@ -303,14 +338,16 @@ SensorAcquisitionResult Sensor_AcquisitionStep(SensorAcquisition *acq)
     case SENSOR_ACQ_TRIGGER:
         acq->continuous=drv()->host_triggered &&
             !drv()->host_triggered(&actual_sensors[0]) &&
-            !drv()->host_triggered(&reference_sensors[0]);
+            (acq->sample.reference_invalid || !drv()->host_triggered(&reference_sensors[0]));
         acq->timing.triggered=!drv()->host_triggered ||
-            (drv()->host_triggered(&actual_sensors[0]) && drv()->host_triggered(&reference_sensors[0]));
+            (drv()->host_triggered(&actual_sensors[0]) &&
+             (acq->sample.reference_invalid || drv()->host_triggered(&reference_sensors[0])));
         if(!acq->continuous) {
             acq->timing.actual_us=plat_time_us();
             if(drv()->trigger(&actual_sensors[0],0)) return acquisition_finish(acq,1);
             acq->timing.reference_us=plat_time_us();
-            if(drv()->trigger(&reference_sensors[0],0)) return acquisition_finish(acq,1);
+            if(!acq->sample.reference_invalid && drv()->trigger(&reference_sensors[0],0) &&
+               !acquisition_disable_reference(acq)) return acquisition_finish(acq,1);
             acq->due_ms=plat_tick_ms()+drv()->settle_ms;
             acq->phase=SENSOR_ACQ_WAIT;
         } else {
@@ -326,32 +363,41 @@ SensorAcquisitionResult Sensor_AcquisitionStep(SensorAcquisition *acq)
         acq->phase=SENSOR_ACQ_READY;
         return SENSOR_ACQ_PENDING;
     case SENSOR_ACQ_READY:
-        if((uint32_t)(plat_tick_ms()-acq->poll_started_ms)>100U)
-            return acquisition_finish(acq,3);
         if(drv()->ready) {
             int8_t actual=drv()->ready(&actual_sensors[0]);
             if(actual==SENSOR_READ_ERROR) return acquisition_finish(acq,1);
-            int8_t reference=drv()->ready(&reference_sensors[0]);
-            if(reference==SENSOR_READ_ERROR) return acquisition_finish(acq,1);
-            if(actual==SENSOR_FAULT || reference==SENSOR_FAULT) return acquisition_finish(acq,2);
+            if(actual==SENSOR_FAULT) return acquisition_finish(acq,2);
+            int8_t reference=acq->sample.reference_invalid ? SENSOR_READY : drv()->ready(&reference_sensors[0]);
+            if(reference==SENSOR_READ_ERROR || reference==SENSOR_FAULT) {
+                if(!acquisition_disable_reference(acq))
+                    return acquisition_finish(acq,reference==SENSOR_FAULT ? 2 : 1);
+                reference=SENSOR_READY;
+            }
+            uint32_t elapsed=plat_tick_ms()-acq->poll_started_ms;
+            if(elapsed>=100U && reference!=SENSOR_READY && acquisition_disable_reference(acq))
+                reference=SENSOR_READY;
+            else if(elapsed>100U) return acquisition_finish(acq,3);
             if(actual!=SENSOR_READY || reference!=SENSOR_READY) {
-                if((uint32_t)(plat_tick_ms()-acq->poll_started_ms)>=100U)
-                    return acquisition_finish(acq,3);
+                if(elapsed>=100U) return acquisition_finish(acq,3);
                 acq->due_ms=plat_tick_ms()+1U;
                 return SENSOR_ACQ_PENDING;
             }
-        }
-        /* 就绪查询不会清除新数据状态，两颗均就绪后才读取任一样本。 */
+        } else if((uint32_t)(plat_tick_ms()-acq->poll_started_ms)>100U) return acquisition_finish(acq,3);
+        /* 参考有效时等待两颗就绪；参考失效后仅实际传感器决定样本有效性。 */
         acq->phase=SENSOR_ACQ_READ;
         return SENSOR_ACQ_PENDING;
     case SENSOR_ACQ_READ:
         /* 连续模式时间戳仅表示读取观测时刻，不能用于转换时刻外推。 */
         if(acq->continuous) acq->timing.actual_us=plat_time_us();
         if(drv()->read(&actual_sensors[0],0,&acq->sample.actual)) return acquisition_finish(acq,1);
-        if(acq->continuous) acq->timing.reference_us=plat_time_us();
-        if(drv()->read(&reference_sensors[0],0,&acq->sample.reference)) return acquisition_finish(acq,1);
+        if(!acq->sample.reference_invalid) {
+            if(acq->continuous) acq->timing.reference_us=plat_time_us();
+            if(drv()->read(&reference_sensors[0],0,&acq->sample.reference) &&
+               !acquisition_disable_reference(acq)) return acquisition_finish(acq,1);
+        } else acq->timing.reference_us=acq->timing.actual_us;
         int32_t skew=(int32_t)(acq->timing.actual_us-acq->timing.reference_us);
-        if(acq->timing.triggered && (skew>5000 || skew < -5000)) return acquisition_finish(acq,4);
+        if(!acq->sample.reference_invalid && acq->timing.triggered && (skew>5000 || skew < -5000))
+            return acquisition_finish(acq,4);
         return acquisition_finish(acq,0);
     default:
         Sensor_AcquisitionCancel(acq);
@@ -448,19 +494,20 @@ int format_processed_sensor_data(uint8_t sensor_index, char *buf, size_t bufsize
         n=snprintf(buf,bufsize,"sensor0:%.2f,%.2f,%.2f\r\n",p->actual.x,p->actual.y,p->actual.z);
     } else {
         n=snprintf(buf,bufsize,
-            "S ch=0 seq=%lu t=%lu rate=%u valid=%u x=%.6g y=%.6g z=%.6g tr=%lu skew=%ld timing=%s err=%u",
+            "S ch=0 seq=%lu t=%lu rate=%u valid=%u x=%.6g y=%.6g z=%.6g tr=%lu skew=%ld timing=%s err=%u ref_valid=%u",
             (unsigned long)s_output_timing.seq,(unsigned long)s_output_timing.actual_us,
             s_output_timing.rate_hz,p->valid,
             (double)(p->valid?p->actual.x:0.0f),(double)(p->valid?p->actual.y:0.0f),
             (double)(p->valid?p->actual.z:0.0f),(unsigned long)s_output_timing.reference_us,
-            (long)s_output.pair_skew_us,s_output_timing.triggered?"trigger":"observed",s_output_timing.error);
+            (long)s_output.pair_skew_us,s_output_timing.triggered?"trigger":"observed",s_output_timing.error,
+            p->valid && !p->reference_invalid);
         if(n<0 || (size_t)n>=bufsize) return 0;
         if(drv()->has_temperature && p->valid && isfinite(p->actual.t)) {
             int extra=snprintf(buf+n,bufsize-n," T=%.3f",(double)p->actual.t);
             if(extra<0 || (size_t)extra>=bufsize-n) return 0;
             n+=extra;
         }
-        if(s_refout && p->valid) {
+        if(s_refout && p->valid && !p->reference_invalid) {
             int extra=snprintf(buf+n,bufsize-n," rx=%.6g ry=%.6g rz=%.6g rrx=%.6g rry=%.6g rrz=%.6g",
                 (double)s_output.value.reference.x,(double)s_output.value.reference.y,(double)s_output.value.reference.z,
                 (double)s_output.reference_zero.x,(double)s_output.reference_zero.y,(double)s_output.reference_zero.z);
@@ -614,6 +661,10 @@ static uint8_t perform_timed_calibration(void)
     result.reference_offset=(AlgoVector_t){means[1][0],means[1][1],means[1][2],means[1][3]};
     result.actual_std=(AlgoVector_t){sqrtf(m2[0][0]/(n-1)),sqrtf(m2[0][1]/(n-1)),sqrtf(m2[0][2]/(n-1)),0};
     result.reference_std=(AlgoVector_t){sqrtf(m2[1][0]/(n-1)),sqrtf(m2[1][1]/(n-1)),sqrtf(m2[1][2]/(n-1)),0};
+    if(!s_reference_available) {
+        result.reference_offset=(AlgoVector_t){0};
+        result.reference_std=(AlgoVector_t){0};
+    }
     result.calibrated=1;
     sensor_calibration[0]=result;
     memset(&sensor_calibration_metadata,0,sizeof(sensor_calibration_metadata));

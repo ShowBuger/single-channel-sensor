@@ -336,7 +336,7 @@ class AK09974CTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('<II',timing),
                          (int(f.bus.now*1000),int(f.bus.now*1000)))
 
-    def test_continuous_pair_waits_for_slower_reference_and_recovers_after_timeout(self):
+    def test_continuous_pair_waits_for_slower_reference_and_degrades_after_timeout(self):
         self.scan()
         f=self.f
         f.bus.now+=10
@@ -347,18 +347,18 @@ class AK09974CTests(unittest.TestCase):
         self.sample()
         self.assertGreaterEqual(f.bus.now-before,7)
         self.assertEqual((self.actual.drdy,self.ref.drdy),(0,0))
-        # A missing reference must not consume the actual device's unread sample.
+        # 参考超时后实际数据仍有效，并锁定为单传感器运行。
         f.bus.now+=10
         self.actual.tick()
         self.ref.drdy=0
         self.ref.next_cycle=None
         before=f.bus.now
-        self.assertEqual(f.call('get_sensor_data'),1)
+        self.assertEqual(f.call('get_sensor_data'),0)
         self.assertGreaterEqual(f.bus.now-before,99.999)
         self.assertLessEqual(f.bus.now-before,101)
-        self.assertEqual(self.actual.drdy,1)
-        self.assertEqual(f.u.mem_read(f.sym['sensor_data']+32,1),b'\x00')
-        self.assertEqual(f.u.mem_read(f.sym['sensor_timing']+16,1),b'\x03')
+        self.assertEqual(self.actual.drdy,0)
+        self.assertEqual(f.u.mem_read(f.sym['sensor_data']+32,2),b'\x01\x01')
+        self.assertEqual(f.u.mem_read(f.sym['sensor_timing']+16,1),b'\x00')
         self.ref.next_cycle=f.bus.now+1
         self.sample()
 

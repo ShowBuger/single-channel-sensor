@@ -2,19 +2,19 @@
 #include "bsp_delay.h"
 #include "log_manager.h"
 #include "plat.h"
+#include "board.h"
 
-/* Bit-banged I2C on top of plat_swi2c_*. Timing optimized for ~400 kHz
- * (1.25 us half periods). Actual speed depends on 1V8 side pull-up (4.7K)
- * and PCA9306 rise time. Pin assignment comes from the board. */
+/* 软件 I2C 的引脚与时序由板型决定，开漏总线需预留上拉与电平转换的稳定时间。 */
 #define IIC_SCL_HIGH(i)  plat_swi2c_scl((i), 1)
 #define IIC_SCL_LOW(i)   plat_swi2c_scl((i), 0)
 #define IIC_SDA_HIGH(i)  plat_swi2c_sda((i), 1)
 #define IIC_SDA_LOW(i)   plat_swi2c_sda((i), 0)
 #define IIC_SDA_READ(i)  plat_swi2c_sda_read(i)
 
-/* Target 400 kHz: 1.25 us half period. At 480 MHz, short inline delays
- * are sufficient. For lower clock speeds, may need Delay_us(1). */
-#define I2C_HALF_PERIOD_US  1   /* Configurable timing parameter */
+#ifndef BOARD_SWI2C_HALF_PERIOD_US
+#define BOARD_SWI2C_HALF_PERIOD_US 1U
+#endif
+#define I2C_HALF_PERIOD_US BOARD_SWI2C_HALF_PERIOD_US
 
 void SoftI2C_Init(void)
 {
@@ -26,6 +26,7 @@ void SoftI2C_Init(void)
 void IIC_Start(uint8_t idx)
 {
     IIC_SDA_HIGH(idx);
+    Delay_us(I2C_HALF_PERIOD_US);
     IIC_SCL_HIGH(idx);
     Delay_us(I2C_HALF_PERIOD_US);
     IIC_SDA_LOW(idx);
@@ -35,8 +36,8 @@ void IIC_Start(uint8_t idx)
 
 void IIC_Stop(uint8_t idx)
 {
-    IIC_SDA_LOW(idx);
     IIC_SCL_LOW(idx);
+    IIC_SDA_LOW(idx);
     Delay_us(I2C_HALF_PERIOD_US);
     IIC_SCL_HIGH(idx);
     Delay_us(I2C_HALF_PERIOD_US);
@@ -71,10 +72,11 @@ uint8_t I2C_ReadByte(uint8_t idx)
         IIC_SCL_LOW(idx);
         Delay_us(I2C_HALF_PERIOD_US);
         IIC_SCL_HIGH(idx);
+        /* 等待开漏总线与电平转换器稳定后再采样。 */
+        Delay_us(I2C_HALF_PERIOD_US);
         data <<= 1;
         if (IIC_SDA_READ(idx))
             data |= 0x01;
-        Delay_us(I2C_HALF_PERIOD_US);
     }
     IIC_SCL_LOW(idx);
     return data;
@@ -84,6 +86,8 @@ uint8_t I2C_WaitAck(uint8_t idx)
 {
     uint8_t timeout = 0;
     IIC_SDA_HIGH(idx);
+    /* 从机驱动 ACK 前，先在 SCL 低电平期间释放 SDA。 */
+    Delay_us(I2C_HALF_PERIOD_US);
     IIC_SCL_HIGH(idx);
     Delay_us(I2C_HALF_PERIOD_US);
     while (IIC_SDA_READ(idx))

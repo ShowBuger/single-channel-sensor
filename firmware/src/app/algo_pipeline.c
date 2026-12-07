@@ -10,7 +10,7 @@ typedef struct {
     AlgoState_t *st;
     AlgoOutput_t *out;
     uint16_t enable, bypass;
-    bool reference_output;
+    bool reference_output, reference_invalid;
 } Work;
 typedef struct { uint8_t id; uint16_t bit; bool calibrated; void (*run)(Work *); } Stage;
 static void rotate_one(float v[3],const int8_t r[9]);
@@ -69,7 +69,10 @@ static void zero_bias(Work *w)
     if(w->p->config.profile==ALGO_PROFILE_V2 && !(w->bypass&(1U<<1))) {
         rotate_one(a0,w->cc->actual_rotation); rotate_one(r0,w->cc->reference_rotation);
     }
-    for(unsigned j=0;j<3;j++) { w->a[j]-=a0[j]; w->r[j]-=r0[j]; }
+    for(unsigned j=0;j<3;j++) {
+        w->a[j]-=a0[j];
+        if(!w->reference_invalid) w->r[j]-=r0[j];
+    }
 }
 #ifndef ALGO_V2_ONLY
 static void legacy_compensate(Work *w)
@@ -214,7 +217,8 @@ static void spike(Work *w)
     }
     for(unsigned j=0;j<3;j++) {
         w->a[j]=spike_axis(w,&w->st->spike[0][j],w->a[j],fmaxf(w->cc->quantum_uT,sa[j]));
-        w->r[j]=spike_axis(w,&w->st->spike[1][j],w->r[j],fmaxf(w->cc->quantum_uT,sr[j]));
+        if(!w->reference_invalid)
+            w->r[j]=spike_axis(w,&w->st->spike[1][j],w->r[j],fmaxf(w->cc->quantum_uT,sr[j]));
     }
 }
 static void compensate(Work *w)
@@ -315,6 +319,11 @@ bool Algo_ProcessTrace(const AlgoPair_t *in,const AlgoTiming_t *t,const AlgoChan
     p=&active;
 #endif
     if(p->config.rotation_disabled) bypass|=1U<<1;
+    if(in->reference_invalid) {
+        bypass|=1U<<4;
+        refout=false;
+        s->ref_initialized=0;
+    }
     if(trace) {
         memset(trace,0,sizeof(*trace)); trace->seq=t->seq; trace->timestamp_us=t->actual_us;
         trace->profile=p->config.profile;
@@ -322,8 +331,8 @@ bool Algo_ProcessTrace(const AlgoPair_t *in,const AlgoTiming_t *t,const AlgoChan
     s->counters.received++; s->counters.stage_runs[0]++;
     out->value.valid=0;
     out->error=t->error;
-    out->pair_skew_us=(int32_t)(t->actual_us-t->reference_us);
-    if(!in->valid || !finite3(&in->actual) || !finite3(&in->reference) || t->error) {
+    out->pair_skew_us=in->reference_invalid ? 0 : (int32_t)(t->actual_us-t->reference_us);
+    if(!in->valid || !finite3(&in->actual) || (!in->reference_invalid && !finite3(&in->reference)) || t->error) {
         s->counters.invalid++;
         if(t->error==1) s->counters.bus_errors++;
         if(t->error==2) s->counters.faults++;
@@ -338,9 +347,12 @@ bool Algo_ProcessTrace(const AlgoPair_t *in,const AlgoTiming_t *t,const AlgoChan
 #endif
         return false;
     }
-    Work w={.cc=cc,.p=p,.time=t,.st=s,.out=out,.enable=enable,.bypass=bypass,.reference_output=refout};
+    Work w={.cc=cc,.p=p,.time=t,.st=s,.out=out,.enable=enable,.bypass=bypass,
+        .reference_output=refout,.reference_invalid=in->reference_invalid};
     if(!refout) s->reference_lp_initialized=0;
-    load(w.a,&in->actual); load(w.r,&in->reference); memcpy(w.raw_r,w.r,sizeof(w.r));
+    load(w.a,&in->actual);
+    if(!in->reference_invalid) load(w.r,&in->reference);
+    memcpy(w.raw_r,w.r,sizeof(w.r));
     capture(trace,0,&w,true);
     uint32_t dt=t->actual_us-s->last_actual_us;
     w.dt_ms=(t->timed && s->clock_initialized && dt>0 && dt<=1000000U) ? dt/1000.0f :
@@ -360,11 +372,11 @@ bool Algo_ProcessTrace(const AlgoPair_t *in,const AlgoTiming_t *t,const AlgoChan
     const Stage *stages=v2;
     unsigned n=sizeof(v2)/sizeof(v2[0]);
 #else
-    if(p->config.profile==ALGO_PROFILE_LEGACY && cc->calibration.calibrated) legacy_history(&w);
+    if(p->config.profile==ALGO_PROFILE_LEGACY && cc->calibration.calibrated && !in->reference_invalid) legacy_history(&w);
     const Stage *stages=p->config.profile==ALGO_PROFILE_V2 ? v2 : legacy;
     unsigned n=p->config.profile==ALGO_PROFILE_V2 ? sizeof(v2)/sizeof(v2[0]) : sizeof(legacy)/sizeof(legacy[0]);
 #endif
-    out->reference_zero=in->reference;
+    out->reference_zero=in->reference_invalid ? (AlgoVector_t){0} : in->reference;
     for(unsigned i=0;i<n;i++) {
         const Stage *stage=&stages[i];
         bool executed=!(bypass&(1U<<stage->id)) &&
@@ -374,7 +386,7 @@ bool Algo_ProcessTrace(const AlgoPair_t *in,const AlgoTiming_t *t,const AlgoChan
         }
         capture(trace,stage->id,&w,executed);
         if(stage->id==2) store(&out->reference_zero,w.r);
-        if(stage->id==4) {
+        if(stage->id==4 && !in->reference_invalid) {
             memcpy(s->previous_ref,w.r,sizeof(w.r)); s->last_reference_us=t->reference_us; s->ref_initialized=1;
         }
     }
@@ -382,6 +394,7 @@ bool Algo_ProcessTrace(const AlgoPair_t *in,const AlgoTiming_t *t,const AlgoChan
         s->counters.invalid++; out->error=5; if(trace) trace->error=5; return false;
     }
     out->value=*in; store(&out->value.actual,w.a);
+    if(in->reference_invalid) out->value.reference=(AlgoVector_t){0};
     store(&out->value.reference,refout && (enable&ALGO_LOW_PASS) && !(bypass&(1U<<5)) &&
           (p->config.profile==ALGO_PROFILE_V2 || cc->calibration.calibrated) ? s->reference_lp : w.r);
     out->value.valid=1;

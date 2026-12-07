@@ -64,7 +64,7 @@ class AsyncAcquisitionTests(unittest.TestCase):
         self.assertEqual((self.actual.drdy,self.reference.drdy),(0,0))
         self.assertEqual(f.u.mem_read(CTX+36+15,1),b'\x00')
 
-    def test_timeout_does_not_consume_unpaired_data_and_next_cycle_recovers(self):
+    def test_reference_timeout_latches_actual_only_until_rescan(self):
         f=self.f
         f.bus.now+=10
         self.actual.tick()
@@ -73,12 +73,63 @@ class AsyncAcquisitionTests(unittest.TestCase):
         before=f.bus.now
         self.assertEqual(self.complete(),1)
         self.assertAlmostEqual(f.bus.now-before,100,places=3)
-        self.assertEqual(f.u.mem_read(CTX+32,1),b'\x00')
-        self.assertEqual(f.u.mem_read(CTX+36+16,1),b'\x03')
-        self.assertEqual(self.actual.drdy,1)
+        self.assertEqual(f.u.mem_read(CTX+32,2),b'\x01\x01')
+        self.assertEqual(f.u.mem_read(CTX+52,1),b'\x00')
+        self.assertEqual(self.actual.drdy,0)
+        self.assertEqual(f.call('Sensor_ReferenceAvailable'),0)
         self.reference.next_cycle=f.bus.now+1
         self.assertEqual(self.complete(),1)
-        self.assertEqual(f.u.mem_read(CTX+32,1),b'\x01')
+        self.assertEqual(f.u.mem_read(CTX+32,2),b'\x01\x01')
+        f.stub('Delay_ms',lambda:setattr(f.bus,'now',f.bus.now+f.reg(0)))
+        self.scan()
+        self.assertEqual(self.complete(),1)
+        self.assertEqual(f.u.mem_read(CTX+32,2),b'\x01\x00')
+
+    def test_reference_fault_or_disconnect_keeps_actual_samples_and_stops_polling(self):
+        for fault in ('overrange','disconnect'):
+            with self.subTest(fault=fault):
+                self.setUp()
+                f=self.f
+                f.bus.now+=10
+                if fault=='overrange': self.reference.err=1
+                else: del f.bus.devs[0x22]
+                self.assertEqual(self.complete(),1)
+                self.assertEqual(f.u.mem_read(CTX+32,2),b'\x01\x01')
+                self.assertEqual(f.floats(CTX+16,4),(0,0,0,0))
+                self.assertEqual(f.call('Sensor_GetNodeBypass') & 16,16)
+                f.bus.devs.pop(0x22,None)
+                reads=[]
+                write=f.bus.write_byte
+                def track(b):
+                    if f.bus.phase=='addr': reads.append(b>>1)
+                    write(b)
+                f.bus.write_byte=track
+                self.assertEqual(self.complete(),1)
+                self.assertNotIn(0x22,reads)
+
+    def test_reference_data_read_error_keeps_actual_sample(self):
+        f=self.f
+        f.bus.now+=10
+        self.assertEqual(self.step(),0)
+        self.assertEqual(self.step(),0)
+        del f.bus.devs[0x22]
+        self.assertEqual(self.step(),1)
+        self.assertEqual(f.u.mem_read(CTX+32,2),b'\x01\x01')
+
+    def test_reference_trigger_error_keeps_actual_sample(self):
+        f=self.f
+        self.assertEqual(f.parse({'product':'MA03','sensor':{'opmode':0}}),0)
+        f.stub('Delay_ms',lambda:setattr(f.bus,'now',f.bus.now+f.reg(0)))
+        self.scan()
+        del f.bus.devs[0x22]
+        self.assertEqual(self.complete(),1)
+        self.assertEqual(f.u.mem_read(CTX+32,2),b'\x01\x01')
+
+    def test_actual_disconnect_still_invalidates_sample(self):
+        del self.f.bus.devs[0x21]
+        self.assertEqual(self.complete(),1)
+        self.assertEqual(self.f.u.mem_read(CTX+32,1),b'\x00')
+        self.assertEqual(self.f.u.mem_read(CTX+52,1),b'\x01')
 
     def test_stop_and_explicit_cancel_discard_inflight_sample(self):
         f=self.f

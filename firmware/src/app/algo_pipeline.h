@@ -24,6 +24,7 @@ typedef struct { float x, y, z, t; } AlgoVector_t;
 typedef struct {
     AlgoVector_t actual, reference;
     uint8_t valid;
+    uint8_t reference_invalid; /* 复用填充字节：参考失效时旁路背景补偿，实际数据仍可有效。 */
 } AlgoPair_t;
 typedef struct {
     AlgoVector_t actual_offset, reference_offset, actual_std, reference_std;
